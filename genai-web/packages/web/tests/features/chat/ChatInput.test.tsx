@@ -45,15 +45,18 @@ vi.mock('@/hooks/useChat', () => ({
   }),
 }));
 
+const fileHook = {
+  uploadedFiles: [] as { errorMessages: string[]; piiWarned?: boolean; name: string }[],
+  uploadFiles: vi.fn(),
+  checkFiles: vi.fn(),
+  deleteUploadedFile: vi.fn(),
+  dropPendingFile: vi.fn(),
+  uploading: false,
+  errorMessages: [] as string[],
+};
+
 vi.mock('@/hooks/useFiles', () => ({
-  useFiles: () => ({
-    uploadedFiles: [],
-    uploadFiles: vi.fn(),
-    checkFiles: vi.fn(),
-    deleteUploadedFile: vi.fn(),
-    uploading: false,
-    errorMessages: [],
-  }),
+  useFiles: () => fileHook,
 }));
 
 vi.mock('@/components/ui/AutoResizeTextarea', () => ({
@@ -134,6 +137,9 @@ const renderChatInput = (props = {}) => {
 describe('ChatInput', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    fileHook.uploadedFiles = [];
+    fileHook.errorMessages = [];
+    fileHook.uploading = false;
     mockUseParams.mockReturnValue({ chatId: undefined });
     mockUseLocation.mockReturnValue({
       pathname: '/chat',
@@ -225,6 +231,30 @@ describe('ChatInput', () => {
 
       const textarea = screen.getByRole('textbox');
       expect(textarea.getAttribute('rows')).toBe('1');
+    });
+  });
+
+  describe('rejected attachment', () => {
+    it('shows the file error and disables send without the privacy warning', () => {
+      fileHook.errorMessages = ['big.pptx は最大ファイルサイズ 100 MB を超えています。'];
+      fileHook.uploadedFiles = [
+        {
+          name: 'big.pptx',
+          errorMessages: ['big.pptx は最大ファイルサイズ 100 MB を超えています。'],
+          piiWarned: true,
+          piiMessage: '個人情報の可能性: 住所',
+          file: { size: 111_878_565 },
+          uploading: false,
+          deleting: false,
+          s3Url: '',
+        } as (typeof fileHook.uploadedFiles)[number],
+      ];
+      renderChatInput({ fileUpload: true, accept: ['.pptx'] });
+
+      expect(screen.getByText(/選択したファイルにエラーがあります/)).toBeDefined();
+      expect(screen.queryByText(/個人情報の可能性/)).toBeNull();
+      const send = screen.getByRole('button', { name: '送信' });
+      expect(send.hasAttribute('disabled')).toBe(true);
     });
   });
 
