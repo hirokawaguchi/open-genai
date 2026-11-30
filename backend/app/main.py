@@ -91,8 +91,8 @@ FRONTEND_URL = os.environ.get("FRONTEND_URL", "http://localhost:5173").rstrip("/
 # 認証不要のパス
 # /health は完全一致のみ（/health/details は JWT 必須）。
 # /files/ は Authorization を付けられない img/PUT 用。認可は HMAC クエリで行う。
-# /ssh/ws と /browser/ws と /browser/audio はブラウザが Upgrade に Authorization を付けられない。JWT は accept 後の最初の JSON で検証する。
-PUBLIC_EXACT_PATHS = frozenset({"/health", "/ssh/ws", "/browser/ws", "/browser/audio", "/worldmonitor/gate", "/office/gate"})
+# /ssh/ws と /browser/ws と /browser/audio と /whisper/live はブラウザが Upgrade に Authorization を付けられない。JWT は accept 後の最初の JSON で検証する。
+PUBLIC_EXACT_PATHS = frozenset({"/health", "/ssh/ws", "/browser/ws", "/browser/audio", "/whisper/live", "/worldmonitor/gate", "/office/gate"})
 PUBLIC_PATH_PREFIXES = (
     "/auth/",
     "/files/",

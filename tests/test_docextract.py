@@ -125,3 +125,51 @@ def test_extract_doc_pages_blank_pdf_raises() -> None:
     payload = base64.b64encode(buf.getvalue()).decode("ascii")
     with pytest.raises(docextract.DocExtractError):
         docextract.extract_doc_pages("doc.pdf", "application/pdf", payload)
+
+
+def test_pdf_page_over_budget_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import nullcontext
+
+    from pypdf.errors import LimitReachedError
+
+    class Page:
+        def __init__(self, text: str | None = None, fail: bool = False) -> None:
+            self._text = text
+            self._fail = fail
+
+        def extract_text(self) -> str | None:
+            if self._fail:
+                raise LimitReachedError("Reached maximum number of tokens per stream.")
+            return self._text
+
+    class Reader:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            self.pages = [Page("残る本文"), Page(fail=True)]
+
+    monkeypatch.setattr("pypdf.PdfReader", Reader)
+    monkeypatch.setattr("pypdf.apply_configuration", lambda **_kwargs: nullcontext())
+    payload = base64.b64encode(b"%PDF-1.4").decode("ascii")
+    pages = docextract.extract_doc_pages("mixed.pdf", "application/pdf", payload)
+    assert pages[0]["text"] == "残る本文"
+    assert "読み飛ばしました" in pages[1]["text"]
+    text = docextract.extract_doc_text_full("mixed.pdf", "application/pdf", payload)
+    assert text is not None
+    assert "残る本文" in text
+    assert "読み飛ばしました" in text
+
+
+def test_empty_user_password_pdf_is_readable() -> None:
+    pytest.importorskip("cryptography")
+    from pypdf import PdfReader
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+    writer.encrypt(user_password="", owner_password="owner-secret")
+    buf = io.BytesIO()
+    writer.write(buf)
+    raw = buf.getvalue()
+    opened = PdfReader(io.BytesIO(raw))
+    assert opened.is_encrypted
+    payload = base64.b64encode(raw).decode("ascii")
+    with pytest.raises(docextract.DocExtractError, match="テキストを抽出できませんでした"):
+        docextract.extract_doc_pages("sealed.pdf", "application/pdf", payload)

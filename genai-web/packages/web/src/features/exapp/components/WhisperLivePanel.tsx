@@ -11,6 +11,7 @@ import { teamApi } from '@/lib/fetcher';
 import { getIdToken } from '@/local/localAuth';
 import { getExAppHistoriesKey } from '../hooks/useFetchInvokedExAppHistories';
 import { whisperLiveUrl } from '../whisperLiveUrl';
+import { micStartError } from '../whisperMicError';
 import { pcmBase64FromFloat } from '../whisperPcm';
 import { applyLiveMessage, type LiveTurn, liveTranscript } from '../whisperTranscript';
 
@@ -187,8 +188,8 @@ export const WhisperLivePanel = (props: Props) => {
       stream = await navigator.mediaDevices.getUserMedia({
         audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
       });
-    } catch {
-      cancelStart('マイクを利用できません。ブラウザの許可を確認してください。');
+    } catch (error) {
+      cancelStart(micStartError(error));
       return;
     }
     streamRef.current = stream;
