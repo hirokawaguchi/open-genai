@@ -210,17 +210,21 @@ const useFilesState = create<{
       accept,
     );
 
-    // Update zustand to reflect current status to UI
+    // 拡張子やサイズで落ちたファイルはサーバへ置かない。
+    // 個人情報チェックまで進むと、送れる添付に見えてしまう。
+    const queuedFiles = validatedFiles.map((uploadedFile) =>
+      uploadedFile.errorMessages.length > 0 ? { ...uploadedFile, uploading: false } : uploadedFile,
+    );
 
     set(
       produce((state) => {
-        state.uploadedFilesDict[id] = validatedFiles;
+        state.uploadedFilesDict[id] = queuedFiles;
         state.errorMessagesDict[id] = errorMessages;
       }),
     );
     // Upload File
     get().uploadedFilesDict[id].forEach((uploadedFile, idx) => {
-      if (!uploadedFile.uploading) return;
+      if (!uploadedFile.uploading || uploadedFile.errorMessages.length > 0) return;
 
       // 「画像アップロード => 署名付きURL取得 => 画像ダウンロード」だと、画像が画面に表示されるまでに時間がかかるため、
       // 選択した画像をローカルでBASE64エンコーディングし、そのまま画面に表示する（UX改善のため）

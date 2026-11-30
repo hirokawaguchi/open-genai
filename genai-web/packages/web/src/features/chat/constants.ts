@@ -2,7 +2,20 @@ import { FileLimit } from 'genai-web';
 
 export const FILE_LIMIT: FileLimit = {
   accept: {
-    doc: ['.csv', '.doc', '.docx', '.html', '.md', '.pdf', '.txt', '.xls', '.xlsx', '.gif'],
+    doc: [
+      '.csv',
+      '.doc',
+      '.docx',
+      '.html',
+      '.md',
+      '.pdf',
+      '.ppt',
+      '.pptx',
+      '.txt',
+      '.xls',
+      '.xlsx',
+      '.gif',
+    ],
     image: ['.jpg', '.jpeg', '.png', '.webp'],
     video: ['.mkv', '.mov', '.mp4', '.webm'],
   },

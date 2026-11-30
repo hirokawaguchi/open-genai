@@ -147,14 +147,13 @@ export const ChatInput = (props: Props) => {
   const [promptWarn, setPromptWarn] = useState<PromptPiiWarn | null>(null);
   const promptWarnReq = useRef(0);
   const pendingSendRef = useRef<string | null>(null);
-  const disabledSend = loading || knowledgeSearching || webSearching;
+  const fileRejected = errorMessages.length > 0;
+  const disabledSend = loading || knowledgeSearching || webSearching || fileRejected;
   const fileErrorText = '選択したファイルにエラーがあります。該当ファイルをチェックしてください。';
 
   useEffect(() => {
-    if (errorMessages.length === 0) {
-      setFileErrorMessage('');
-    }
-  }, [errorMessages]);
+    setFileErrorMessage(fileRejected ? fileErrorText : '');
+  }, [fileRejected]);
 
   const deliver = (text: string) => {
     pendingSendRef.current = null;
@@ -451,7 +450,7 @@ export const ChatInput = (props: Props) => {
                           </p>
                           {uploadedFile.errorMessages.length > 0 &&
                             uploadedFile.errorMessages.map((error) => <p key={error}>＊{error}</p>)}
-                          {uploadedFile.piiWarned && (
+                          {uploadedFile.piiWarned && uploadedFile.errorMessages.length === 0 && (
                             <div className='text-orange-800 whitespace-pre-wrap'>
                               <p>
                                 ＊
