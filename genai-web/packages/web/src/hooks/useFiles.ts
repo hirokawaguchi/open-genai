@@ -3,6 +3,7 @@ import { FileLimit, UploadedFileType } from 'genai-web';
 import { produce } from 'immer';
 import { useCallback } from 'react';
 import { createWithEqualityFn as create } from 'zustand/traditional';
+import { mimeTypesDisagree } from '@/hooks/mimeAgreement';
 import * as fileApi from '@/lib/fileApi';
 import { fileObjectKeyFromUrl } from '@/lib/fileUrl';
 import {
@@ -82,17 +83,11 @@ const useFilesState = create<{
           console.error('Failed to get file type:', uploadedFile.file.name);
           return false;
         }
-        // exception when file is doc or xls
-        const isDocOrXls =
-          ['application/msword', 'application/vnd.ms-excel'].includes(
-            uploadedFile.file.type || '',
-          ) && realMimeType === 'application/x-cfb';
-        const isMimeSpoofed =
-          uploadedFile.file.type &&
-          realMimeType &&
-          uploadedFile.file.type !== realMimeType &&
-          !isDocOrXls;
-        return isMimeSpoofed;
+        return mimeTypesDisagree(
+          uploadedFile.file.name,
+          uploadedFile.file.type || '',
+          realMimeType,
+        );
       }),
     );
 
