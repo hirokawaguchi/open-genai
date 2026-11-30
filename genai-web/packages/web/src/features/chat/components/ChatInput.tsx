@@ -332,7 +332,9 @@ export const ChatInput = (props: Props) => {
                         ) : (
                           <AttachmentIcon aria-hidden={true} className='shrink-0' />
                         )}
-                        ファイルを添付
+                        {uploadedFiles.length > 0
+                          ? `ファイルを添付（${uploadedFiles.length}）`
+                          : 'ファイルを添付'}
                       </Button>
                     </FileUpload>
                   )}

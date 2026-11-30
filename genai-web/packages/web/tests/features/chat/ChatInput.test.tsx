@@ -234,6 +234,38 @@ describe('ChatInput', () => {
     });
   });
 
+  describe('attached file count', () => {
+    it('shows the number of attached files on the button', () => {
+      fileHook.uploadedFiles = [
+        {
+          name: 'a.pptx',
+          errorMessages: [],
+          file: { size: 10 },
+          uploading: false,
+          deleting: false,
+          s3Url: 's3://a',
+        },
+        {
+          name: 'b.pdf',
+          errorMessages: [],
+          file: { size: 20 },
+          uploading: false,
+          deleting: false,
+          s3Url: 's3://b',
+        },
+      ] as typeof fileHook.uploadedFiles;
+      renderChatInput({ fileUpload: true, accept: ['.pptx', '.pdf'] });
+
+      expect(screen.getByRole('button', { name: 'ファイルを添付（2）' })).toBeDefined();
+    });
+
+    it('omits the count when nothing is attached', () => {
+      renderChatInput({ fileUpload: true });
+
+      expect(screen.getByRole('button', { name: 'ファイルを添付' })).toBeDefined();
+    });
+  });
+
   describe('rejected attachment', () => {
     it('shows the file error and disables send without the privacy warning', () => {
       fileHook.errorMessages = ['big.pptx は最大ファイルサイズ 100 MB を超えています。'];
