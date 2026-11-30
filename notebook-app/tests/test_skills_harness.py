@@ -667,3 +667,175 @@ def test_agent_writes_items_and_delivers_the_goal(tmp_path, monkeypatch):
         "deliver",
     ]
     assert "評価書" in answer
+
+
+def test_visible_answer_drops_tool_names():
+    text = harness._visible_answer(
+        '結論です。set_goal は不要です。{"tool":"rm","arguments":{}}'
+    )
+    assert "set_goal" not in text
+    assert "{" not in text
+    assert "結論です" in text
+
+
+def test_simple_agent_continues_after_manuscript(tmp_path, monkeypatch):
+    monkeypatch.delenv("NOTEBOOK_HERMES_URL", raising=False)
+    monkeypatch.setenv("HEARING_DB_PATH", str(tmp_path / "hearing.db"))
+    store._db = None
+    store.init_db()
+    sid = store.create_session(user_id="u1")["id"]
+    store.update_session(sid, "u1", instruction="評価書を作る")
+    replies = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "function": {
+                        "name": "write_manuscript",
+                        "arguments": {
+                            "form": "document",
+                            "chapters": [{"label": "背景", "value": "現行は紙である。"}],
+                        },
+                    },
+                }
+            ],
+        },
+        {"role": "assistant", "content": "書きました。"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "c2",
+                    "function": {
+                        "name": "fact_check",
+                        "arguments": {
+                            "findings": [
+                                {"claim": "予算", "status": "missing", "note": "資料に無い"}
+                            ]
+                        },
+                    },
+                }
+            ],
+        },
+    ]
+
+    async def fake_chat(messages, temperature=0.2, tools=None):
+        return replies.pop(0)
+
+    monkeypatch.setattr("app.llm.chat_completion", fake_chat)
+    answer, _, traces, _, _ = asyncio.run(
+        harness.run(
+            session_id=sid,
+            user_id="u1",
+            scope="team-1",
+            question="評価書を作って",
+            history=[],
+            use_hermes=False,
+        )
+    )
+    assert [item["name"] for item in traces] == ["write_manuscript", "fact_check"]
+    assert "書きました" not in answer
+    assert "直すか" in answer
+
+
+def test_simple_agent_skips_a_repeated_call(tmp_path, monkeypatch):
+    monkeypatch.delenv("NOTEBOOK_HERMES_URL", raising=False)
+    monkeypatch.setenv("HEARING_DB_PATH", str(tmp_path / "hearing.db"))
+    store._db = None
+    store.init_db()
+    sid = store.create_session(user_id="u1")["id"]
+    calls: list[str] = []
+    original = tools.dispatch
+
+    async def counting(name, raw_args, ctx):
+        calls.append(name)
+        return await original(name, raw_args, ctx)
+
+    replies = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "function": {"name": "search_sources", "arguments": {"query": "予算"}},
+                }
+            ],
+        },
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "c2",
+                    "function": {"name": "search_sources", "arguments": {"query": "予算"}},
+                }
+            ],
+        },
+        {"role": "assistant", "content": "予算を増やすとあります。search_sources の結果です。"},
+    ]
+    seen: list[str] = []
+
+    async def fake_chat(messages, temperature=0.2, tools=None):
+        seen.append("\n".join(str(m.get("content") or "") for m in messages))
+        return replies.pop(0)
+
+    monkeypatch.setattr(tools, "dispatch", counting)
+    monkeypatch.setattr("app.llm.chat_completion", fake_chat)
+    answer, _, traces, _, _ = asyncio.run(
+        harness.run(
+            session_id=sid,
+            user_id="u1",
+            scope="team-1",
+            question="予算は？",
+            history=[],
+            use_hermes=False,
+        )
+    )
+    assert calls == ["search_sources"]
+    assert [item["name"] for item in traces] == ["search_sources"]
+    assert "繰り返さない" in seen[-1]
+    assert "search_sources" not in answer
+    assert "予算" in answer
+
+
+def test_simple_agent_stops_after_twelve_rounds(tmp_path, monkeypatch):
+    monkeypatch.delenv("NOTEBOOK_HERMES_URL", raising=False)
+    monkeypatch.setenv("HEARING_DB_PATH", str(tmp_path / "hearing.db"))
+    store._db = None
+    store.init_db()
+    sid = store.create_session(user_id="u1")["id"]
+    calls = {"n": 0}
+
+    async def fake_chat(messages, temperature=0.2, tools=None):
+        calls["n"] += 1
+        return {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": f"c{calls['n']}",
+                    "function": {
+                        "name": "search_sources",
+                        "arguments": {"query": str(calls["n"])},
+                    },
+                }
+            ],
+        }
+
+    monkeypatch.setattr("app.llm.chat_completion", fake_chat)
+    answer, _, _, _, _ = asyncio.run(
+        harness.run(
+            session_id=sid,
+            user_id="u1",
+            scope="team-1",
+            question="調べて",
+            history=[],
+            use_hermes=False,
+        )
+    )
+    assert calls["n"] == harness.MAX_TOOL_ROUNDS
+    assert answer == "調べたところまでで一度区切ります。"

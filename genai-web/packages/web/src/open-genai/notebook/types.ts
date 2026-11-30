@@ -179,6 +179,7 @@ export type NotebookSessionDetail = {
   office_ref?: string;
   slide_compose?: string;
   schedule?: NotebookSchedule | null;
+  agent_mode?: '' | 'hermes' | 'simple';
   created_at: string;
   updated_at: string;
   items: NotebookItem[];

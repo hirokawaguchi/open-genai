@@ -12,7 +12,28 @@ from . import activity, hermes_client, hermes_mcp, llm, retrieve, store, tools
 HISTORY_LIMIT = 8
 MAX_ANSWER_REFS = 5
 ANSWER_REF_CHARS = 4000
+MAX_TOOL_ROUNDS = 12
 _ANSWER_REF = re.compile(r"\[\[回答\s*(\d+)\]\]")
+_DOC_NEXT = {
+    "set_goal": (
+        "文書かスライドかがこの発言で分かっていれば list_items のあと write_manuscript を呼ぶ。"
+        "分かっていなければ ask_user で一度だけ聞いて止まる。ここで回答を終えない。"
+    ),
+    "write_manuscript": "次は fact_check だけを呼ぶ。ここで回答を終えない。",
+    "fact_check": (
+        "事実が合っている。見出しは変えず足さず revise_manuscript を呼び、続けて deliver を呼ぶ。"
+        "ここで回答を終えない。"
+    ),
+    "revise_manuscript": "次は deliver だけを呼ぶ。ここで回答を終えない。",
+}
+_TOOL_WORD = re.compile(
+    r"\b(?:"
+    + "|".join(
+        re.escape(name)
+        for name in sorted({*tools.FLOW_TOOLS, *tools.ALL_TOOL_NAMES}, key=len, reverse=True)
+    )
+    + r")\b"
+)
 
 
 def _catalog_for_prompt(
@@ -341,6 +362,70 @@ def _parse_json_tool(text: str, allowed: list[str]) -> dict[str, Any] | None:
     return None
 
 
+def _call_key(name: str, raw_args: Any) -> str:
+    args = raw_args
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except json.JSONDecodeError:
+            args = {"raw": args}
+    if not isinstance(args, dict):
+        args = {}
+    return name + "\n" + json.dumps(args, ensure_ascii=False, sort_keys=True, default=str)
+
+
+def _result_data(result: str) -> dict[str, Any] | None:
+    try:
+        data = json.loads(result)
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _next_line(name: str, result: str) -> str:
+    """文書の手順に入ったときだけ、次に呼ぶ道具を一文で返す。"""
+    line = _DOC_NEXT.get(name, "")
+    if not line:
+        return ""
+    data = _result_data(result)
+    if not data or data.get("error"):
+        return ""
+    if name == "fact_check" and data.get("fact") != "clean":
+        return ""
+    return line
+
+
+def _visible_answer(text: str) -> str:
+    """利用者に見せる本文から、道具の JSON と英語名を除く。"""
+    cleaned = text or ""
+    for raw in _json_objects(cleaned):
+        data = _result_data(raw)
+        if data and str(data.get("tool") or "").strip():
+            cleaned = cleaned.replace(raw, " ")
+    cleaned = _TOOL_WORD.sub("", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r" *\n *", "\n", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip()
+
+
+def _stopped_answer(traces: list[dict[str, str]]) -> str:
+    names = [item["name"] for item in traces]
+    if "deliver" in names or "open_draft" in names:
+        return "原稿を書き出しました。"
+    if "revise_manuscript" in names:
+        return "原稿の言い回しを整えました。"
+    if "fact_check" in names:
+        return "原稿を資料と照合しました。"
+    if "write_manuscript" in names:
+        return "原稿を書きました。"
+    if "set_goal" in names:
+        return "ゴールを残しました。"
+    if names:
+        return "調べたところまでで一度区切ります。"
+    return "ここまでで一度区切ります。"
+
+
 async def run(
     *,
     session_id: str,
@@ -355,6 +440,7 @@ async def run(
     source_labels: list[str] | None = None,
     designated_answers: list[dict[str, Any]] | None = None,
     forward_headers: dict[str, str] | None = None,
+    use_hermes: bool = True,
 ) -> tuple[str, list[dict[str, Any]], list[dict[str, str]], list[dict[str, Any]], bool]:
     mcps = enabled_mcps
     if mcps is None:
@@ -409,7 +495,9 @@ async def run(
         " 日時・天気・Wikipedia にある用語は推測せず、使えるツールを先に呼ぶ。"
     )
 
-    hermes_url = os.environ.get("NOTEBOOK_HERMES_URL", "").strip().rstrip("/")
+    hermes_url = ""
+    if use_hermes:
+        hermes_url = os.environ.get("NOTEBOOK_HERMES_URL", "").strip().rstrip("/")
     if hermes_url:
         token = hermes_mcp.open_turn(ctx, allowed, extra_specs)
         try:
@@ -428,7 +516,47 @@ async def run(
         cites = retrieve.filter_used_citations(text, ctx.citations)
         return text, cites, traces, list(ctx.drafts), ctx.open_editor
 
-    while True:
+    seen_calls: dict[str, str] = {}
+    nudged: set[str] = set()
+    pending_doc = ""
+    pending_line = ""
+
+    async def _perform(name: str, raw_args: Any) -> str:
+        nonlocal pending_doc, pending_line
+        key = _call_key(name, raw_args)
+        repeated = key in seen_calls
+        if name not in allowed:
+            result = json.dumps(
+                {"error": f"このノートでは {name} を使えません"},
+                ensure_ascii=False,
+            )
+            hermes_client.remember_tool(traces, name, result[:1200])
+            activity.note(session_id, name)
+        elif repeated:
+            result = seen_calls[key]
+        else:
+            result = await tools.dispatch(name, raw_args, ctx)
+            seen_calls[key] = result
+            hermes_client.remember_tool(traces, name, result[:1200])
+            activity.note(session_id, name)
+        line = _next_line(name, result)
+        content = result
+        if repeated:
+            content += "\n同じ呼び出しは繰り返さない。次の手順に進むか、日本語で答える。"
+        if line:
+            content += "\n" + line
+        data = _result_data(result)
+        if name in ("deliver", "open_draft") and not repeated and data and not data.get("error"):
+            pending_doc = ""
+            pending_line = ""
+        elif line and not repeated:
+            pending_doc = name
+            pending_line = line
+        return content
+
+    rounds = 0
+    while rounds < MAX_TOOL_ROUNDS:
+        rounds += 1
         try:
             reply = await llm.chat_completion(messages, tools=openai_tools or None)
         except Exception:  # noqa: BLE001
@@ -446,40 +574,41 @@ async def run(
                 if not isinstance(fn, dict):
                     continue
                 name = str(fn.get("name") or "")
-                if name not in allowed:
-                    result = json.dumps(
-                        {"error": f"このノートでは {name} を使えません"},
-                        ensure_ascii=False,
-                    )
-                else:
-                    result = await tools.dispatch(name, fn.get("arguments"), ctx)
-                traces.append({"name": name, "result": result[:1200]})
-                activity.note(session_id, name)
+                if not name:
+                    continue
+                content = await _perform(name, fn.get("arguments"))
                 messages.append(
                     {
                         "role": "tool",
                         "tool_call_id": str(call.get("id") or name),
-                        "content": result,
+                        "content": content,
                     }
                 )
-            if ctx.ask_text:
-                return ctx.ask_text, [], traces, [], False
+                if ctx.ask_text:
+                    return ctx.ask_text, [], traces, [], False
             continue
 
         text = llm.message_text(reply)
         parsed = _parse_json_tool(text, allowed)
         if parsed:
-            result = await tools.dispatch(parsed["name"], parsed["arguments"], ctx)
-            traces.append({"name": parsed["name"], "result": result[:1200]})
-            activity.note(session_id, parsed["name"])
+            content = await _perform(str(parsed["name"]), parsed["arguments"])
             if ctx.ask_text:
                 return ctx.ask_text, [], traces, [], False
             messages.append({"role": "assistant", "content": text})
-            messages.append({"role": "user", "content": f"# ツール結果\n{result}"})
+            messages.append({"role": "user", "content": f"# ツール結果\n{content}"})
             continue
 
         if not text.strip():
             raise ValueError("モデルの応答本文が空です")
         text = await llm.continue_if_length(messages, reply)
-        cites = retrieve.filter_used_citations(text, ctx.citations)
-        return text, cites, traces, list(ctx.drafts), ctx.open_editor
+        if pending_doc and pending_doc not in nudged and pending_line:
+            nudged.add(pending_doc)
+            messages.append({"role": "assistant", "content": text})
+            messages.append({"role": "user", "content": pending_line})
+            continue
+        visible = _visible_answer(text) or _stopped_answer(traces)
+        cites = retrieve.filter_used_citations(visible, ctx.citations)
+        return visible, cites, traces, list(ctx.drafts), ctx.open_editor
+
+    text = _stopped_answer(traces)
+    return text, [], traces, list(ctx.drafts), ctx.open_editor

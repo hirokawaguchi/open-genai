@@ -63,6 +63,7 @@ type Props = {
   sourceNames?: string[];
   onSourcesChanged?: () => void;
   schedule?: NotebookSchedule | null;
+  simpleAgent?: boolean;
   scheduleBusy?: boolean;
   scheduleError?: string;
   onConfirmSchedule?: () => void;
@@ -491,6 +492,7 @@ export const NotebookChat = ({
   sourceNames = [],
   onSourcesChanged,
   schedule = null,
+  simpleAgent = false,
   scheduleBusy = false,
   scheduleError = '',
   onConfirmSchedule,
@@ -600,6 +602,11 @@ export const NotebookChat = ({
               ? '調べたいことやお困りごとなど、何でも入力してみましょう'
               : '追加で質問や不明点などあれば返答してみましょう'}
           </h2>
+          {simpleAgent ? (
+            <p role='status' className='mb-1 text-dns-14N-130 text-solid-gray-700'>
+              簡易エージェントを使用中
+            </p>
+          ) : null}
           <SupportText id='notebook-chat-submit-hint' className='mb-1'>
             {hint}
           </SupportText>

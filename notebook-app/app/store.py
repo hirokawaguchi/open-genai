@@ -183,6 +183,10 @@ def init_db() -> None:
             db.execute(
                 "ALTER TABLE sessions ADD COLUMN schedule TEXT NOT NULL DEFAULT ''"
             )
+        if "agent_mode" not in sess_cols:
+            db.execute(
+                "ALTER TABLE sessions ADD COLUMN agent_mode TEXT NOT NULL DEFAULT ''"
+            )
         db.commit()
 
 
@@ -356,6 +360,7 @@ def get_session(session_id: str, user_id: str) -> dict[str, Any] | None:
         "office_ref": row["office_ref"] if "office_ref" in row.keys() else "",
         "slide_compose": row["slide_compose"] if "slide_compose" in row.keys() else "",
         "schedule": _public_schedule(row),
+        "agent_mode": row["agent_mode"] if "agent_mode" in row.keys() else "",
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "items": [_public_item(i) for i in items],
@@ -485,6 +490,21 @@ def set_schedule(
         _touch(db, session_id)
         db.commit()
     return get_session(session_id, user_id)
+
+
+def set_agent_mode(session_id: str, user_id: str, mode: str) -> None:
+    """このノートの直近の対話が Hermes か、簡易エージェントかを残す。"""
+    if mode not in ("", "hermes", "simple"):
+        return
+    db = connect()
+    with _lock:
+        if not _owned(session_id, user_id):
+            return
+        db.execute(
+            "UPDATE sessions SET agent_mode = ? WHERE id = ?",
+            (mode, session_id),
+        )
+        db.commit()
 
 
 def update_session(

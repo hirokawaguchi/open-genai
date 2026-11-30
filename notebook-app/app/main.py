@@ -981,6 +981,8 @@ async def _generate_reply(
         for key, value in request.headers.items()
         if key.lower().startswith("x-")
     }
+    hermes_on = bool(os.environ.get("NOTEBOOK_HERMES_URL", "").strip())
+    use_hermes = True
     try:
         agent_pool.acquire(
             SessionKey(
@@ -990,7 +992,9 @@ async def _generate_reply(
             )
         )
     except PoolFull as e:
-        return JSONResponse(status_code=409, content={"error": str(e)})
+        if not hermes_on:
+            return JSONResponse(status_code=409, content={"error": str(e)})
+        use_hermes = False
     except HermesUnavailable as e:
         return JSONResponse(status_code=503, content={"error": str(e)})
     try:
@@ -1005,6 +1009,7 @@ async def _generate_reply(
             source_labels=labels,
             designated_answers=designated,
             forward_headers=forward,
+            use_hermes=use_hermes,
         )
     except ValueError as e:
         return JSONResponse(status_code=400, content={"error": str(e)})
@@ -1012,6 +1017,8 @@ async def _generate_reply(
         return JSONResponse(
             status_code=502, content={"error": f"生成に失敗しました: {e}"}
         )
+    if hermes_on:
+        store.set_agent_mode(session_id, uid, "simple" if not use_hermes else "hermes")
     detail = store.add_message(
         session_id,
         uid,

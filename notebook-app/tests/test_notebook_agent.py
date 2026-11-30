@@ -565,3 +565,126 @@ data: {"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"ok"}]}
     data = mcp_knowledge._parse_sse_json(text)
     assert data["id"] == 3
     assert data["result"]["content"][0]["text"] == "ok"
+
+
+def _request(tenant: str, team: str):
+    from starlette.requests import Request
+
+    return Request(
+        {
+            "type": "http",
+            "asgi": {"spec_version": "2.3", "version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/sessions/x/messages",
+            "raw_path": b"/sessions/x/messages",
+            "query_string": b"",
+            "headers": [
+                (b"x-tenant-id", tenant.encode()),
+                (b"x-scope", team.encode()),
+            ],
+            "client": ("127.0.0.1", 123),
+            "server": ("test", 80),
+        }
+    )
+
+
+def test_full_pool_falls_back_to_the_simple_agent(tmp_path, monkeypatch):
+    from app import main
+
+    sid = _session(tmp_path, monkeypatch)
+    monkeypatch.setenv("NOTEBOOK_HERMES_URL", "http://hermes.test")
+    monkeypatch.delenv("NOTEBOOK_HERMES_DOCKER", raising=False)
+    monkeypatch.setattr(agent_session, "MAX_SESSIONS", 1)
+    fresh = agent_session.Pool()
+    fresh.acquire(agent_session.SessionKey("bld", "team-a", "other"))
+    monkeypatch.setattr(main, "agent_pool", fresh)
+
+    async def fake_chat(messages, temperature=0.2, tools=None):
+        return {"role": "assistant", "content": "簡易で答えます"}
+
+    async def fail_hermes(*_args, **_kwargs):
+        raise AssertionError("Hermes を呼ばない")
+
+    monkeypatch.setattr("app.llm.chat_completion", fake_chat)
+    monkeypatch.setattr(hermes_client, "complete", fail_hermes)
+    detail = store.get_session(sid, "u1")
+    response = asyncio.run(
+        main._generate_reply(
+            session_id=sid,
+            uid="u1",
+            request=_request("bld", "team-b"),
+            detail=detail,
+            question="こんにちは",
+            history=[],
+            labels=[],
+            scoped=None,
+            designated=[],
+        )
+    )
+    assert response.status_code == 200
+    body = json.loads(response.body)
+    assert body["agent_mode"] == "simple"
+    assert body["messages"][-1]["content"] == "簡易で答えます"
+
+
+def test_open_pool_keeps_hermes(tmp_path, monkeypatch):
+    from app import main
+
+    sid = _session(tmp_path, monkeypatch)
+    monkeypatch.setenv("NOTEBOOK_HERMES_URL", "http://hermes.test")
+    monkeypatch.delenv("NOTEBOOK_HERMES_DOCKER", raising=False)
+    monkeypatch.setattr(main, "agent_pool", agent_session.Pool())
+    seen: dict[str, bool] = {}
+
+    async def fake_run(**kwargs):
+        seen["use_hermes"] = kwargs["use_hermes"]
+        return "Hermesです", [], [], [], False
+
+    monkeypatch.setattr(main.harness, "run", fake_run)
+    detail = store.get_session(sid, "u1")
+    response = asyncio.run(
+        main._generate_reply(
+            session_id=sid,
+            uid="u1",
+            request=_request("bld", "team-a"),
+            detail=detail,
+            question="こんにちは",
+            history=[],
+            labels=[],
+            scoped=None,
+            designated=[],
+        )
+    )
+    assert response.status_code == 200
+    assert seen["use_hermes"] is True
+    body = json.loads(response.body)
+    assert body["agent_mode"] == "hermes"
+    assert body["messages"][-1]["content"] == "Hermesです"
+
+
+def test_full_pool_without_hermes_stays_a_conflict(tmp_path, monkeypatch):
+    from app import main
+
+    sid = _session(tmp_path, monkeypatch)
+    monkeypatch.delenv("NOTEBOOK_HERMES_URL", raising=False)
+    monkeypatch.setattr(agent_session, "MAX_SESSIONS", 1)
+    fresh = agent_session.Pool()
+    fresh.acquire(agent_session.SessionKey("bld", "team-a", "other"))
+    monkeypatch.setattr(main, "agent_pool", fresh)
+    detail = store.get_session(sid, "u1")
+    response = asyncio.run(
+        main._generate_reply(
+            session_id=sid,
+            uid="u1",
+            request=_request("bld", "team-b"),
+            detail=detail,
+            question="こんにちは",
+            history=[],
+            labels=[],
+            scoped=None,
+            designated=[],
+        )
+    )
+    assert response.status_code == 409

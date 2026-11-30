@@ -1633,6 +1633,7 @@ export const NotebookPage = () => {
                       : undefined
                   }
                   schedule={detail.schedule}
+                  simpleAgent={detail.agent_mode === 'simple'}
                   scheduleBusy={scheduleBusy}
                   scheduleError={scheduleError}
                   onConfirmSchedule={() => {
