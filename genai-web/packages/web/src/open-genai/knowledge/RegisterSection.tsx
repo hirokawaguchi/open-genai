@@ -5,6 +5,12 @@ import { Label } from '@/components/ui/dads/Label';
 import { Select } from '@/components/ui/dads/Select';
 import { SupportText } from '@/components/ui/dads/SupportText';
 import { convertFileToBase64 } from '@/features/exapp/utils/convertFileToBase64';
+import {
+  ATTACHMENT_BODY_LIMIT_MESSAGE,
+  attachmentBodyTooLarge,
+  KNOWLEDGE_FILE_LIMIT_BYTES,
+  KNOWLEDGE_FILE_LIMIT_MESSAGE,
+} from '@/open-genai/uploads/attachmentBudget';
 import { Notice, useNotice } from './Notice';
 import { mergeTags, TagPicker } from './TagPicker';
 import type { KnowledgeTag, RegisterMode, UploadFile } from './types';
@@ -42,6 +48,14 @@ export const RegisterSection = ({ scope, tags, mutateTags, mutateDocs }: Props) 
     clear();
     if (files.length === 0) {
       fail(new Error('登録するファイルを選択してください。'), '');
+      return;
+    }
+    if (files.some((file) => file.size > KNOWLEDGE_FILE_LIMIT_BYTES)) {
+      fail(new Error(KNOWLEDGE_FILE_LIMIT_MESSAGE), '');
+      return;
+    }
+    if (attachmentBodyTooLarge(files.map((file) => file.size))) {
+      fail(new Error(ATTACHMENT_BODY_LIMIT_MESSAGE), '');
       return;
     }
     setBusy(true);

@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from dataclasses import dataclass, field
@@ -32,6 +33,9 @@ OPENAI_BASE_URL = (
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY") or "ollama"
 DEFAULT_MODEL = os.environ.get("DEFAULT_MODEL", "qwen2.5:7b")
 REQUEST_TIMEOUT = float(os.environ.get("LLM_TIMEOUT", "600"))
+# 添付の抽出・整理は最初の本文まで無通信になる。中継の無通信切断より短く空行を流す。
+CHAT_PREPARE_KEEPALIVE_SEC = float(os.environ.get("CHAT_PREPARE_KEEPALIVE_SEC", "15"))
+_LARGE_DOC_NOTICE = "※ 添付資料が大きいため、内容を整理してから回答します…\n\n"
 # 末尾がこの字数ぶん、同じ短い語句の連続になったら生成を打ち切る。
 # 「はい、」の繰り返しは会議の相づちを写したあと崩れやすく、120字あれば引用と区別できる。
 _REPETITION_MIN_CHARS = 120
@@ -464,6 +468,42 @@ async def chat_once(
     return _notes_prefix(notes) + answer
 
 
+def _ndjson(payload: dict[str, Any]) -> str:
+    return json.dumps(payload, ensure_ascii=False) + "\n"
+
+
+def _attach_prepare_error(exc: BaseException) -> str:
+    return _ndjson(
+        {
+            "text": (
+                "添付ファイルの処理中にエラーが発生しました。"
+                "ファイルを分割するか、指示を具体にして再度お試しください。"
+                f"（詳細: {type(exc).__name__}）"
+            ),
+            "stopReason": "error",
+        }
+    )
+
+
+async def _prepare_stream_inputs(
+    messages: list[dict[str, Any]],
+    model: dict[str, Any] | None,
+    events: asyncio.Queue[str],
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """抽出と整理を行う。大きい添付と分かった時点で events へ知らせる。"""
+    has_large_docs = False
+    for message in messages:
+        for _name, full_text in _extract_doc_texts_full(message):
+            if len(full_text) > CHAT_DOC_INLINE_CHARS:
+                has_large_docs = True
+                break
+        if has_large_docs:
+            break
+    if has_large_docs:
+        await events.put("large")
+    return await _prepare_openai_messages(messages, model)
+
+
 async def chat_stream(
     messages: list[dict[str, Any]],
     model: dict[str, Any] | None,
@@ -475,40 +515,46 @@ async def chat_stream(
     OpenAI 互換の SSE(`data: {...}`) を読み、各行を {"text": "..."} 形式に変換する。
     最後に stopReason を付与した行を流す。
     大きい添付はマップリデュース完了後に本編ストリームを開始する。
+    準備中は空の text を流し、中継の無通信切断を避ける。
     """
     model_id = _resolve_model(model)
     provider = _provider_for(model_id)
-    # 大きい添付のマップリデュースは初回 yield まで時間がかかるため、進捗を先に流す
-    # （プロキシ/UI が無応答に見えるのを防ぐ）
+    events: asyncio.Queue[str] = asyncio.Queue()
+    task = asyncio.create_task(_prepare_stream_inputs(messages, model, events))
+    notice_sent = False
     try:
-        has_large_docs = False
-        for m in messages:
-            for name, full_text in _extract_doc_texts_full(m):
-                if len(full_text) > CHAT_DOC_INLINE_CHARS:
-                    has_large_docs = True
-                    break
-            if has_large_docs:
+        while not task.done():
+            getter = asyncio.create_task(events.get())
+            finished, _pending = await asyncio.wait(
+                {task, getter},
+                timeout=CHAT_PREPARE_KEEPALIVE_SEC,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if getter in finished:
+                if getter.result() == "large" and not notice_sent:
+                    notice_sent = True
+                    yield _ndjson({"text": _LARGE_DOC_NOTICE})
+            else:
+                getter.cancel()
+                try:
+                    await getter
+                except asyncio.CancelledError:
+                    pass
+            if task not in finished and not task.done() and getter not in finished:
+                yield _ndjson({"text": ""})
+        while True:
+            try:
+                kind = events.get_nowait()
+            except asyncio.QueueEmpty:
                 break
-        if has_large_docs:
-            yield json.dumps(
-                {
-                    "text": "※ 添付資料が大きいため、内容を整理してから回答します…\n\n",
-                },
-                ensure_ascii=False,
-            ) + "\n"
-        openai_messages, notes = await _prepare_openai_messages(messages, model)
+            if kind == "large" and not notice_sent:
+                notice_sent = True
+                yield _ndjson({"text": _LARGE_DOC_NOTICE})
+        openai_messages, notes = task.result()
     except Exception as e:  # noqa: BLE001 - ストリームでユーザ向けに返す
-        yield json.dumps(
-            {
-                "text": (
-                    "添付ファイルの処理中にエラーが発生しました。"
-                    "ファイルを分割するか、指示を具体にして再度お試しください。"
-                    f"（詳細: {type(e).__name__}）"
-                ),
-                "stopReason": "error",
-            },
-            ensure_ascii=False,
-        ) + "\n"
+        if not task.done():
+            task.cancel()
+        yield _attach_prepare_error(e)
         return
     prefix = _notes_prefix(notes)
     if prefix:

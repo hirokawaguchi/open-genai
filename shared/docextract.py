@@ -24,7 +24,10 @@ MAX_CHAT_DOC_CHARS = int(os.environ.get("MAX_CHAT_DOC_CHARS", "500000"))
 
 # 構造化取込のハード上限（黙って切らずエラーにする）
 MAX_DOC_PAGES = int(os.environ.get("MAX_DOC_PAGES", "200"))
-MAX_DOC_BYTES = int(os.environ.get("MAX_DOC_BYTES", str(20 * 1024 * 1024)))
+MAX_DOC_BYTES = int(os.environ.get("MAX_DOC_BYTES", str(100 * 1024 * 1024)))
+# ページ内容の解析予算。pypdf の既定（200万）を超える図面混じりの PDF がある。
+# 無制限にはせず、これを超えたページだけ読み飛ばす。
+PDF_STREAM_PARSE_BUDGET = int(os.environ.get("PDF_STREAM_PARSE_BUDGET", "20000000"))
 # 非 PDF を合成ページに分割するときの目安文字数
 SYNTHETIC_PAGE_CHARS = int(os.environ.get("SYNTHETIC_PAGE_CHARS", "3000"))
 
@@ -296,6 +299,63 @@ def _document_text(ext: str, mt: str, raw: bytes) -> str | None:
     return None
 
 
+def _pdf_failure_message(exc: BaseException) -> str:
+    """パスワード付きや保護 PDF を、利用者に分かる文言へ寄せる。"""
+    name = type(exc).__name__
+    text = str(exc)
+    if "cryptography" in text:
+        return "保護されたPDFを読むための部品が不足しています"
+    if "Password" in name or "password" in text.lower() or "decrypt" in text.lower():
+        return "このPDFにはパスワードが必要です"
+    return text
+
+
+def _pdf_skip_note(name: str, skipped: list[int]) -> str:
+    if not skipped:
+        return ""
+    shown = ", ".join(str(n) for n in skipped[:8])
+    extra = f" ほか{len(skipped) - 8}ページ" if len(skipped) > 8 else ""
+    return f"{name} の {shown}{extra} ページは内容が複雑なため読み飛ばしました"
+
+
+def _read_pdf_pages(
+    raw: bytes, *, enforce_page_cap: bool = False
+) -> tuple[list[dict[str, Any]], list[int]]:
+    """PDF をページ単位で読む。解析予算を超えたページは空にして番号を返す。
+
+    ページ数の上限はナレッジ登録だけに掛ける。チャットの全文抽出は掛けない。
+    """
+    from pypdf import PdfReader, apply_configuration
+    from pypdf.errors import LimitReachedError
+
+    with apply_configuration(stream_parsing_work_maximum_count=PDF_STREAM_PARSE_BUDGET):
+        reader = PdfReader(io.BytesIO(raw))
+        page_count = len(reader.pages)
+        if enforce_page_cap and page_count > MAX_DOC_PAGES:
+            raise DocExtractError(
+                f"ページ数が上限（{MAX_DOC_PAGES}）を超えています（{page_count} ページ）"
+            )
+        pages: list[dict[str, Any]] = []
+        skipped: list[int] = []
+        for i, page in enumerate(reader.pages, start=1):
+            try:
+                text = (page.extract_text() or "").strip()
+            except LimitReachedError:
+                skipped.append(i)
+                text = ""
+            pages.append({"page": i, "text": text})
+    return pages, skipped
+
+
+def _pdf_text(name: str, raw: bytes) -> str:
+    pages, skipped = _read_pdf_pages(raw)
+    text = "\n".join(p["text"] for p in pages if p["text"])
+    note = _pdf_skip_note(name, skipped)
+    if note:
+        text = f"{text}\n\n（{note}）".strip()
+    return text
+
+
 def _extract_raw_text(
     name: str, media_type: str, b64: str
 ) -> tuple[str | None, str | None]:
@@ -315,16 +375,17 @@ def _extract_raw_text(
 
     try:
         if ext == "pdf" or mt == "application/pdf":
-            from pypdf import PdfReader
-
-            reader = PdfReader(io.BytesIO(raw))
-            text = "\n".join((p.extract_text() or "") for p in reader.pages)
+            text = _pdf_text(name, raw)
         else:
             text = _document_text(ext, mt, raw)
             if text is None:
                 return None, None
-    except Exception as e:  # noqa: BLE001
+    except DocExtractError as e:
         return None, f"(添付ファイル {name} のテキスト抽出に失敗しました: {e})"
+    except Exception as e:  # noqa: BLE001
+        return None, (
+            f"(添付ファイル {name} のテキスト抽出に失敗しました: {_pdf_failure_message(e)})"
+        )
 
     return (text or ""), None
 
@@ -417,17 +478,13 @@ def extract_doc_pages(name: str, media_type: str, b64: str) -> list[dict[str, An
 
     try:
         if ext == "pdf" or mt == "application/pdf":
-            from pypdf import PdfReader
-
-            reader = PdfReader(io.BytesIO(raw))
-            if len(reader.pages) > MAX_DOC_PAGES:
-                raise DocExtractError(
-                    f"ページ数が上限（{MAX_DOC_PAGES}）を超えています"
-                    f"（{len(reader.pages)} ページ）"
-                )
-            pages: list[dict[str, Any]] = []
-            for i, page in enumerate(reader.pages, start=1):
-                pages.append({"page": i, "text": (page.extract_text() or "").strip()})
+            pages, skipped = _read_pdf_pages(raw, enforce_page_cap=True)
+            if skipped:
+                note = _pdf_skip_note(name, skipped)
+                for page in pages:
+                    if page["page"] == skipped[0] and not page["text"]:
+                        page["text"] = f"（{note}）"
+                        break
             if not any(p["text"] for p in pages):
                 raise DocExtractError(
                     f"添付ファイル {name} からテキストを抽出できませんでした"
@@ -454,5 +511,5 @@ def extract_doc_pages(name: str, media_type: str, b64: str) -> list[dict[str, An
         raise
     except Exception as e:  # noqa: BLE001
         raise DocExtractError(
-            f"添付ファイル {name} のテキスト抽出に失敗しました: {e}"
+            f"添付ファイル {name} のテキスト抽出に失敗しました: {_pdf_failure_message(e)}"
         ) from e

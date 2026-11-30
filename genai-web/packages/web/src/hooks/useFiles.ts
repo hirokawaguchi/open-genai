@@ -5,6 +5,10 @@ import { useCallback } from 'react';
 import { createWithEqualityFn as create } from 'zustand/traditional';
 import * as fileApi from '@/lib/fileApi';
 import { fileObjectKeyFromUrl } from '@/lib/fileUrl';
+import {
+  ATTACHMENT_BODY_LIMIT_MESSAGE,
+  attachmentBodyTooLarge,
+} from '@/open-genai/uploads/attachmentBudget';
 
 const extractBaseURL = (url: string) => {
   return url.split(/[?#]/)[0];
@@ -157,11 +161,16 @@ const useFilesState = create<{
       } as UploadedFileType;
     });
 
+    const errorMessages = [
+      ...new Set(updatedFiles.flatMap((uploadedFile) => uploadedFile.errorMessages)),
+    ];
+    if (attachmentBodyTooLarge(updatedFiles.map((uploadedFile) => uploadedFile.file.size))) {
+      errorMessages.push(ATTACHMENT_BODY_LIMIT_MESSAGE);
+    }
+
     return {
       uploadedFiles: updatedFiles,
-      errorMessages: [
-        ...new Set(updatedFiles.flatMap((uploadedFile) => uploadedFile.errorMessages)),
-      ],
+      errorMessages,
     };
   };
 
