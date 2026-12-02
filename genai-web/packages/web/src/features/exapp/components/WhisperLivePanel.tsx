@@ -10,6 +10,7 @@ import { SupportText } from '@/components/ui/dads/SupportText';
 import { teamApi } from '@/lib/fetcher';
 import { getIdToken } from '@/local/localAuth';
 import { getExAppHistoriesKey } from '../hooks/useFetchInvokedExAppHistories';
+import { createHttpWhisperSocket, type HttpWhisperSocket } from '../httpWhisperSocket';
 import { whisperLiveUrl } from '../whisperLiveUrl';
 import { micStartError } from '../whisperMicError';
 import { pcmBase64FromFloat } from '../whisperPcm';
@@ -26,6 +27,7 @@ type Props = {
   onSaved?: (createdDate: string) => void;
 };
 
+const SOCKET_OPEN_MS = 4000;
 const SPEECH_RMS = 0.015;
 const SILENCE_MS = 700;
 const MAX_TURN_MS = 12000;
@@ -51,7 +53,9 @@ export const WhisperLivePanel = (props: Props) => {
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
   const [turns, setTurns] = useState<LiveTurn[]>([]);
-  const socketRef = useRef<WebSocket | null>(null);
+  type LiveSocket = WebSocket | HttpWhisperSocket;
+  const socketRef = useRef<LiveSocket | null>(null);
+  const openTimerRef = useRef<number | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const stopCaptureRef = useRef<(() => void) | null>(null);
@@ -82,6 +86,10 @@ export const WhisperLivePanel = (props: Props) => {
   useEffect(() => {
     return () => {
       stoppedRef.current = true;
+      if (openTimerRef.current !== null) {
+        window.clearTimeout(openTimerRef.current);
+        openTimerRef.current = null;
+      }
       stopCaptureRef.current?.();
       streamRef.current?.getTracks().forEach((track) => track.stop());
       void audioContextRef.current?.close();
@@ -194,71 +202,122 @@ export const WhisperLivePanel = (props: Props) => {
     }
     streamRef.current = stream;
 
+    const clearOpenTimer = () => {
+      if (openTimerRef.current !== null) {
+        window.clearTimeout(openTimerRef.current);
+        openTimerRef.current = null;
+      }
+    };
+    const bind = (socket: LiveSocket, giveUp: () => void, sendStart: boolean) => {
+      let opened = false;
+      socket.onopen = () => {
+        clearOpenTimer();
+        opened = true;
+        if (stoppedRef.current) {
+          socket.close();
+          return;
+        }
+        if (!sendStart) {
+          return;
+        }
+        socket.send(
+          JSON.stringify({
+            type: 'start',
+            token,
+            language,
+            ...(caseTitle.trim() ? { caseTitle: caseTitle.trim() } : {}),
+          }),
+        );
+      };
+      socket.onmessage = (event) => {
+        if (typeof event.data !== 'string') {
+          return;
+        }
+        let message: { type?: string; message?: string; itemId?: string; text?: string };
+        try {
+          message = JSON.parse(event.data) as typeof message;
+        } catch {
+          return;
+        }
+        if (message.type === 'ready') {
+          if (stoppedRef.current) {
+            socket.close();
+            return;
+          }
+          void startCapture(stream, context).then(() => {
+            if (!stoppedRef.current) {
+              setStatus('聞き取り中です。話し終わったら停止してください。');
+            }
+          });
+          return;
+        }
+        if (message.type === 'delta' || message.type === 'transcript') {
+          setTurns((current) => applyLiveMessage(current, message));
+          return;
+        }
+        if (message.type === 'saved') {
+          refreshHistories();
+          const created = (message as { createdDate?: string }).createdDate;
+          if (created) {
+            onSaved?.(created);
+          }
+          return;
+        }
+        if (message.type === 'error') {
+          setError(message.message || 'マイクの文字起こしに失敗しました。');
+        }
+      };
+      socket.onerror = () => {
+        if (!opened) {
+          return;
+        }
+        setError((current) => current || 'マイクの文字起こしに接続できませんでした。');
+      };
+      socket.onclose = () => {
+        clearOpenTimer();
+        if (socketRef.current !== socket) {
+          return;
+        }
+        if (!opened && !stoppedRef.current) {
+          giveUp();
+          return;
+        }
+        finish();
+        if (socketRef.current === socket) {
+          socketRef.current = null;
+        }
+      };
+    };
+    const openHttp = () => {
+      if (stoppedRef.current) {
+        finish();
+        return;
+      }
+      const http = createHttpWhisperSocket(language, caseTitle);
+      socketRef.current = http;
+      bind(
+        http,
+        () => {
+          setError('マイクの文字起こしに接続できませんでした。');
+          finish();
+          socketRef.current = null;
+        },
+        false,
+      );
+      http.start();
+    };
+
     const api = import.meta.env.VITE_APP_TEAM_ACCESS_CONTROL_API_ENDPOINT as string;
     const socket = new WebSocket(whisperLiveUrl(api));
     socketRef.current = socket;
     setActive(true);
     setStatus('OpenAI に接続しています。');
-
-    socket.onopen = () => {
-      if (stoppedRef.current) {
+    bind(socket, openHttp, true);
+    openTimerRef.current = window.setTimeout(() => {
+      if (socket.readyState === WebSocket.CONNECTING) {
         socket.close();
-        return;
       }
-      socket.send(
-        JSON.stringify({
-          type: 'start',
-          token,
-          language,
-          ...(caseTitle.trim() ? { caseTitle: caseTitle.trim() } : {}),
-        }),
-      );
-    };
-    socket.onmessage = (event) => {
-      if (typeof event.data !== 'string') {
-        return;
-      }
-      let message: { type?: string; message?: string; itemId?: string; text?: string };
-      try {
-        message = JSON.parse(event.data) as typeof message;
-      } catch {
-        return;
-      }
-      if (message.type === 'ready') {
-        if (stoppedRef.current) {
-          socket.close();
-          return;
-        }
-        void startCapture(stream, context).then(() => {
-          if (!stoppedRef.current) {
-            setStatus('聞き取り中です。話し終わったら停止してください。');
-          }
-        });
-        return;
-      }
-      if (message.type === 'delta' || message.type === 'transcript') {
-        setTurns((current) => applyLiveMessage(current, message));
-        return;
-      }
-      if (message.type === 'saved') {
-        refreshHistories();
-        const created = (message as { createdDate?: string }).createdDate;
-        if (created) {
-          onSaved?.(created);
-        }
-        return;
-      }
-      if (message.type === 'error') {
-        setError(message.message || 'マイクの文字起こしに失敗しました。');
-      }
-    };
-    socket.onerror = () => {
-      setError('マイクの文字起こしに接続できませんでした。');
-    };
-    socket.onclose = () => {
-      finish();
-      socketRef.current = null;
-    };
+    }, SOCKET_OPEN_MS);
   };
 
   const stop = () => {
