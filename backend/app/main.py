@@ -73,6 +73,7 @@ from . import (
     websearch,
     whisper_file,
     whisper_live,
+    whisper_live_http,
 )
 
 # ファイル添付の保存先と、ブラウザから見たバックエンドの公開 URL
@@ -2034,7 +2035,10 @@ async def auth_middleware(request: Request, call_next):
             # ここに含めると、プロフィール取得の失敗がログアウトになる。
             # 画面の HTTP 中継は WebSocket の代わりに短い間隔で往復する。
             # アカウント回数に含めると、操作中に他の API ごと 429 になる。
-            if not browser_relay.is_relay_path(path):
+            # マイクの HTTP 中継も、音声の POST と取り出しが短時間に繰り返される。
+            if not browser_relay.is_relay_path(path) and not whisper_live_http.is_live_http_path(
+                path
+            ):
                 limited = _account_rate_response(claims)
                 if limited is not None:
                     return limited
@@ -2058,6 +2062,7 @@ async def audit_access_middleware(request: Request, call_next):
     if (
         request.method == "OPTIONS"
         or browser_relay.is_relay_path(request.url.path)
+        or whisper_live_http.is_live_http_path(request.url.path)
         or request.url.path
         in {
             "/ssh/ws",
@@ -5255,6 +5260,155 @@ async def whisper_live_ws(websocket: WebSocket) -> None:
     if created:
         await _send_ws_json(websocket, {"type": "saved", "createdDate": created})
     await _close_ws(websocket, 1000)
+
+
+_WHISPER_LIVE_SESSION = re.compile(r"^[0-9a-f]{32}$")
+
+
+async def _run_whisper_live_http(
+    client: whisper_live_http.LiveHttpClient,
+    *,
+    claims: dict[str, Any],
+    user_id: str,
+    api_key: str,
+    language: str,
+    case_title: str,
+) -> None:
+    started = time.monotonic()
+    transcript = ""
+    error_message = ""
+    try:
+        transcript = await whisper_live.run_live_session(client, api_key, language=language)
+    except whisper_live.WhisperLiveError as exc:
+        error_message = exc.message
+        transcript = exc.transcript or transcript
+    except Exception as exc:  # noqa: BLE001
+        print(f"[whisper-live] セッション失敗: {exc!r}")
+        error_message = "マイクの文字起こしが中断されました。"
+    created, block_reason = _save_whisper_live(
+        claims=claims,
+        user_id=user_id,
+        language=language,
+        transcript=transcript,
+        started=started,
+        case_title=case_title,
+    )
+    if block_reason:
+        error_message = block_reason
+    if error_message:
+        await client.send_text(
+            json.dumps({"type": "error", "message": error_message}, ensure_ascii=False)
+        )
+    if created:
+        await client.send_text(
+            json.dumps({"type": "saved", "createdDate": created}, ensure_ascii=False)
+        )
+    await client.close()
+
+
+def _whisper_live_http_denied(user_id: str, claims: dict[str, Any]) -> JSONResponse | None:
+    blocked = _whisper_live_block_message(user_id, claims)
+    if blocked:
+        return JSONResponse(status_code=403, content={"error": blocked})
+    if whisper_live.resolve_api_key(os.environ) is None:
+        return JSONResponse(
+            status_code=403,
+            content={"error": "この環境ではマイク文字起こしを利用できません。"},
+        )
+    return None
+
+
+@app.post("/whisper/live/sessions")
+async def whisper_live_http_open(request: Request) -> JSONResponse:
+    """Upgrade が落ちたブラウザ向けに、マイク文字起こしのセッションを開く。"""
+    claims = _claims_from_request(request)
+    user_id = _user_id(claims)
+    if not user_id:
+        return JSONResponse(status_code=401, content={"error": "認証が必要です"})
+    denied = _whisper_live_http_denied(user_id, claims)
+    if denied is not None:
+        return denied
+    api_key = whisper_live.resolve_api_key(os.environ)
+    if not api_key:
+        return JSONResponse(
+            status_code=403,
+            content={"error": "この環境ではマイク文字起こしを利用できません。"},
+        )
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    language = whisper_live.normalize_language(body.get("language"))
+    live_case_title = whisper_live.case_title(body.get("caseTitle"))
+    session_id = uuid.uuid4().hex
+    client = await whisper_live_http.hub.open(user_id, session_id)
+    client.start(
+        _run_whisper_live_http(
+            client,
+            claims=claims,
+            user_id=user_id,
+            api_key=api_key,
+            language=language,
+            case_title=live_case_title,
+        )
+    )
+    return JSONResponse(content={"sessionId": session_id})
+
+
+def _whisper_live_http_client(
+    request: Request, session_id: str
+) -> tuple[JSONResponse | None, whisper_live_http.LiveHttpClient | None]:
+    claims = _claims_from_request(request)
+    user_id = _user_id(claims)
+    if not user_id:
+        return JSONResponse(status_code=401, content={"error": "認証が必要です"}), None
+    if not _WHISPER_LIVE_SESSION.fullmatch(session_id or ""):
+        return JSONResponse(status_code=404, content={"error": "マイクの文字起こしが見つかりません"}), None
+    client = whisper_live_http.hub.get(user_id, session_id)
+    if client is None:
+        return JSONResponse(status_code=410, content={"error": "マイクの文字起こしが切れました"}), None
+    return None, client
+
+
+@app.get("/whisper/live/sessions/{session_id}/stream")
+async def whisper_live_http_stream(session_id: str, request: Request) -> Response:
+    """文字起こしを、Upgrade なしの HTTP で一つ返す。"""
+    failed, client = _whisper_live_http_client(request, session_id)
+    if failed is not None or client is None:
+        return failed or JSONResponse(status_code=410, content={"error": "マイクの文字起こしが切れました"})
+    messages = await client.pull()
+    if messages is None:
+        return JSONResponse(status_code=410, content={"error": "マイクの文字起こしが切れました"})
+    if not messages:
+        return Response(status_code=204)
+    parsed: list[Any] = []
+    for raw in messages:
+        try:
+            item = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(item, dict):
+            parsed.append(item)
+    return JSONResponse(content={"messages": parsed})
+
+
+@app.post("/whisper/live/sessions/{session_id}/input")
+async def whisper_live_http_input(session_id: str, request: Request) -> Response:
+    failed, client = _whisper_live_http_client(request, session_id)
+    if failed is not None or client is None:
+        return failed or JSONResponse(status_code=410, content={"error": "マイクの文字起こしが切れました"})
+    try:
+        messages = whisper_live_http.messages_from_body(await request.body())
+    except whisper_live_http.LiveHttpError as exc:
+        return JSONResponse(status_code=exc.status, content={"error": exc.message})
+    try:
+        for message in messages:
+            client.push(message)
+    except whisper_live_http.LiveClosed:
+        return JSONResponse(status_code=410, content={"error": "マイクの文字起こしが切れました"})
+    return Response(status_code=204)
 
 
 async def _send_ws_json(websocket: WebSocket, payload: dict[str, str]) -> None:
