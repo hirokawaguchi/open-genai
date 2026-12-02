@@ -33,3 +33,9 @@ export const officePathForFormat = (format: string): string | null => {
   if (format === 'pptx') return '/office/powerpoint';
   return null;
 };
+
+/** `/office/word` のようなパスからアプリ ID を返す。 */
+export const officeAppIdForPath = (path: string): OfficeAppId | null => {
+  const bare = path.split('?')[0];
+  return OFFICE_APPS.find((app) => app.path === bare)?.id ?? null;
+};

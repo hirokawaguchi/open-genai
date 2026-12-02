@@ -10,7 +10,7 @@ import {
 import { Button } from '@/components/ui/dads/Button';
 import { ApiError, teamApi } from '@/lib/fetcher';
 import { stageOfficeFile } from '@/open-genai/office/handoff';
-import { officePathForFormat } from '@/open-genai/office/kinds';
+import { officeAppIdForPath, officePathForFormat } from '@/open-genai/office/kinds';
 import type { NotebookFile } from './types';
 
 type OfficePreview = {
@@ -140,7 +140,11 @@ export const NotebookFilePreview = ({ sessionId, file, onClose }: Props) => {
         `notebook/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(file.id)}/content`,
       );
       const bytes = bytesFromBase64(res.data?.content ?? '');
-      await stageOfficeFile(res.data?.filename || file.filename, bytes);
+      await stageOfficeFile(
+        res.data?.filename || file.filename,
+        bytes,
+        officeAppIdForPath(path) ?? undefined,
+      );
       onClose();
       navigate(`${path}?local=1`);
     } catch (caught) {

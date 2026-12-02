@@ -78,7 +78,7 @@ export const ExportAnswerPowerPoint = ({ text, modelId }: Props) => {
       const jobId = await startPptxCompose(prepared.markdown, prepared.assets, deck.title, prompt);
       const bytes = await waitForPptx(jobId, setStep, () => cancelRef.current);
       if (cancelRef.current) return;
-      await stageOfficeFile('回答.pptx', bytes);
+      await stageOfficeFile('回答.pptx', bytes, 'office-powerpoint');
       navigate('/office/powerpoint?local=1');
     } catch (error) {
       if (cancelRef.current) return;

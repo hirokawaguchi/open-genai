@@ -56,7 +56,8 @@ import { LayoutBody } from '@/layout/LayoutBody';
 import { PROCURETECH_EDITOR_EXAPP_ID } from '@/layout/navItems';
 import { useOfficeAvailable } from '@/open-genai/optional-app-health/useOptionalAppAvailable';
 import { stageOfficeFile } from '@/open-genai/office/handoff';
-import { officePathForFormat } from '@/open-genai/office/kinds';
+import { officeAppIdForPath, officePathForFormat } from '@/open-genai/office/kinds';
+import { clearSavedCompose, readSavedCompose, writeSavedCompose } from '@/open-genai/procuretech-editor/composeView';
 import { predict } from '@/lib/chatApi';
 import { teamApi } from '@/lib/fetcher';
 import { findModelByModelId, resolveSelectedModelId } from '@/models';
@@ -578,7 +579,12 @@ const CompositionEditor = ({ projectId }: { projectId: string }) => {
   const [carrierLoading, setCarrierLoading] = useState(false);
   const [openingKey, setOpeningKey] = useState<string | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
-  const [compose, setCompose] = useState<ComposeUiState>({ phase: 'idle' });
+  const [compose, setCompose] = useState<ComposeUiState>(() => {
+    const saved = readSavedCompose(projectId);
+    return saved
+      ? { phase: 'done', pack: 'files', files: saved.files, names: saved.names, skipped: saved.skipped }
+      : { phase: 'idle' };
+  });
   const [composeWaitingSrc, setComposeWaitingSrc] = useState<string | null>(null);
   const composeWaitingRef = useRef<string | null>(null);
 
@@ -594,6 +600,17 @@ const CompositionEditor = ({ projectId }: { projectId: string }) => {
     },
     [],
   );
+
+  useEffect(() => {
+    if (compose.phase === 'done' && compose.pack === 'files' && compose.files?.length) {
+      writeSavedCompose({
+        projectId,
+        files: compose.files,
+        names: compose.names,
+        skipped: compose.skipped,
+      });
+    }
+  }, [compose, projectId]);
 
   const composeRequestId = compose.phase === 'running' ? compose.requestId : null;
   const mermaidPostedRef = useRef('');
@@ -850,6 +867,7 @@ const CompositionEditor = ({ projectId }: { projectId: string }) => {
 
   const onCompose = useCallback(
     async (pack: 'zip' | 'files') => {
+      clearSavedCompose();
       setCompose({ phase: 'running', progress: 0, currentStep: '図を画像化しています' });
       setOpenError(null);
       setComposeWaitingUrl(null);
@@ -889,7 +907,11 @@ const CompositionEditor = ({ projectId }: { projectId: string }) => {
           `procuretech-editor/exports/content?objectKey=${encodeURIComponent(file.object_key)}`,
         );
         if (officePath) {
-          await stageOfficeFile(file.name, new Uint8Array(await blob.arrayBuffer()));
+          await stageOfficeFile(
+            file.name,
+            new Uint8Array(await blob.arrayBuffer()),
+            officeAppIdForPath(officePath) ?? undefined,
+          );
           navigate(`${officePath}?local=1`);
           return;
         }
@@ -2617,7 +2639,9 @@ export const ProcuretechEditorPage = () => {
           </div>
         )}
 
-        {activeTab === EXPORT_TAB && project && <CompositionEditor projectId={project.id} />}
+        {activeTab === EXPORT_TAB && project && (
+          <CompositionEditor key={project.id} projectId={project.id} />
+        )}
       </div>
 
       <CustomDialog isOpen={helpOpen} onClose={() => setHelpOpen(false)}>

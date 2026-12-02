@@ -7,8 +7,9 @@ import { COMMON_EXAPPS_TEAM_ID } from '@/features/exapps/constants';
 import { ApiError, teamApi } from '@/lib/fetcher';
 import { ledgerError } from '../ledger/useLedger';
 import type { LedgerFile, LedgerRow } from '../ledger/types';
-import { stageOfficeFile } from './handoff';
+import { readRememberedOfficeFile, stageOfficeFile } from './handoff';
 import { OFFICE_APPS, type OfficeAppId } from './kinds';
+import { officeRestorePlan, readOfficeBinding, writeOfficeBinding } from './lastDocument';
 import { useOfficeConfig } from './useOffice';
 
 type ExportResult = {
@@ -64,12 +65,15 @@ export const OfficePage = ({ appId }: { appId: OfficeAppId }) => {
   const boundRow = params.get('row') || '';
   const boundFile = params.get('file') || '';
   const keepBinding = params.get('bound') === '1';
+  const explicitOpen = params.get('local') === '1' || Boolean(params.get('row') || params.get('file'));
   // 保存で URL に local を足しても、開いているエディタは読み直さない。
-  const [openLocal] = useState(
+  const [openLocal, setOpenLocal] = useState(
     () => params.get('local') === '1' || Boolean(params.get('row') && params.get('file')),
   );
+  const [restoreSettled, setRestoreSettled] = useState(explicitOpen);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const openedKey = useRef('');
+  const restoreStarted = useRef(false);
   const bindingRef = useRef<Binding | null>(null);
   const paramsRef = useRef(params);
   paramsRef.current = params;
@@ -95,7 +99,50 @@ export const OfficePage = ({ appId }: { appId: OfficeAppId }) => {
   }, [app.template, openLocal]);
 
   useEffect(() => {
-    if (isLoading || !enabled) return;
+    if (explicitOpen || restoreStarted.current) return;
+    restoreStarted.current = true;
+    let cancelled = false;
+    void (async () => {
+      const plan = officeRestorePlan(
+        { local: params.get('local'), row: boundRow, file: boundFile },
+        readOfficeBinding(app.id),
+      );
+      if (plan.type === 'ledger') {
+        if (cancelled) return;
+        const next = new URLSearchParams(paramsRef.current);
+        next.set('local', '1');
+        next.set('row', plan.rowId);
+        next.set('file', plan.fileId);
+        next.set('bound', '1');
+        setOpenLocal(true);
+        setSearchParams(next, { replace: true });
+        setRestoreSettled(true);
+        return;
+      }
+      try {
+        const remembered = await readRememberedOfficeFile(app.id);
+        if (cancelled) return;
+        if (remembered) {
+          await stageOfficeFile(remembered.name, remembered.bytes);
+          if (cancelled) return;
+          const next = new URLSearchParams(paramsRef.current);
+          next.set('local', '1');
+          setOpenLocal(true);
+          setSearchParams(next, { replace: true });
+        }
+      } catch {
+        // 控えが読めなければ、空のひな形を開く。
+      }
+      if (!cancelled) setRestoreSettled(true);
+    })();
+    return () => {
+      cancelled = true;
+      restoreStarted.current = false;
+    };
+  }, [app.id, boundFile, boundRow, explicitOpen, setSearchParams]);
+
+  useEffect(() => {
+    if (isLoading || !enabled || !restoreSettled) return;
     const key = `${boundRow}:${boundFile}`;
     if (openedKey.current === key) return;
     let cancelled = false;
@@ -110,9 +157,10 @@ export const OfficePage = ({ appId }: { appId: OfficeAppId }) => {
             throw new Error('missing');
           }
           const blob = await teamApi.getBlob(`ledger/rows/${boundRow}/files/${boundFile}`);
-          await stageOfficeFile(file.name, new Uint8Array(await blob.blob.arrayBuffer()));
+          await stageOfficeFile(file.name, new Uint8Array(await blob.blob.arrayBuffer()), app.id);
           if (cancelled) return;
           bindingRef.current = keepBinding ? { rowId: boundRow, fileId: boundFile } : null;
+          if (keepBinding) writeOfficeBinding(app.id, boundRow, boundFile);
         } else if (!cancelled) {
           bindingRef.current = null;
         }
@@ -127,7 +175,7 @@ export const OfficePage = ({ appId }: { appId: OfficeAppId }) => {
     return () => {
       cancelled = true;
     };
-  }, [boundFile, boundRow, enabled, isLoading, keepBinding]);
+  }, [app.id, boundFile, boundRow, enabled, isLoading, keepBinding, restoreSettled]);
 
   useEffect(() => {
     const remember = (row: OfficeSaveRow) => {
@@ -135,6 +183,7 @@ export const OfficePage = ({ appId }: { appId: OfficeAppId }) => {
       if (!row.id || !fileId) return;
       openedKey.current = `${row.id}:${fileId}`;
       bindingRef.current = { rowId: row.id, fileId };
+      writeOfficeBinding(app.id, row.id, fileId);
       const next = new URLSearchParams(paramsRef.current);
       next.set('local', '1');
       next.set('row', row.id);

@@ -27,7 +27,7 @@ export const ExportAnswerWord = ({ text, targetRef }: Props) => {
     setPending(true);
     try {
       const shown = targetRef?.current ? plainFromRendered(targetRef.current) : '';
-      await stageOfficeFile('回答.docx', await answerDocx(shown || text.trim()));
+      await stageOfficeFile('回答.docx', await answerDocx(shown || text.trim()), 'office-word');
       navigate('/office/word?local=1');
     } catch {
       setPending(false);
