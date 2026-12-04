@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router';
+import { Link, useNavigate, useSearchParams } from 'react-router';
 import { PageTitle } from '@/components/PageTitle';
 import { useRegisteredAppMeta } from '@/features/exapp/hooks/useRegisteredAppMeta';
 import { useDownloadArtifactCarrier } from '@/features/exapp/hooks/useDownloadArtifactCarrier';
@@ -8,8 +8,8 @@ import { ApiError, teamApi } from '@/lib/fetcher';
 import { ledgerError } from '../ledger/useLedger';
 import type { LedgerFile, LedgerRow } from '../ledger/types';
 import { readRememberedOfficeFile, stageOfficeFile } from './handoff';
-import { OFFICE_APPS, type OfficeAppId } from './kinds';
-import { officeRestorePlan, readOfficeBinding, writeOfficeBinding } from './lastDocument';
+import { OFFICE_APPS, officePathForFormat, type OfficeAppId } from './kinds';
+import { clearOfficeBinding, officeRestorePlan, readOfficeBinding, writeOfficeBinding } from './lastDocument';
 import { OfficeCopilot } from './OfficeCopilot';
 import { useOfficeConfig } from './useOffice';
 
@@ -60,16 +60,24 @@ const putOfficeFile = (name: string, bytes: ArrayBuffer, query: Record<string, s
  * ibisOffice の専用ページ。文書・表計算・スライドで起動するファイルを分ける。
  * 保存と名前を付けて保存は文書台帳へ書き、ダウンロードは端末か案内ファイルのまま。
  */
-export const OfficePage = ({ appId }: { appId: OfficeAppId }) => {
+export const OfficePage = ({ appId }: { appId: OfficeAppId }) => (
+  // React Router は形式が変わっても同じコンポーネントを再利用する。
+  // 形式の切り替えだけでエディタと復元状態を作り直す。保存による URL 変更では保持する。
+  <OfficeEditor key={appId} appId={appId} />
+);
+
+const OfficeEditor = ({ appId }: { appId: OfficeAppId }) => {
   const app = appOf(appId);
+  const navigate = useNavigate();
   const [params, setSearchParams] = useSearchParams();
   const boundRow = params.get('row') || '';
   const boundFile = params.get('file') || '';
   const keepBinding = params.get('bound') === '1';
-  const explicitOpen = params.get('local') === '1' || Boolean(params.get('row') || params.get('file'));
+  const fresh = params.get('fresh') === '1' && !boundRow && !boundFile;
+  const explicitOpen = fresh || params.get('local') === '1' || Boolean(boundRow || boundFile);
   // 保存で URL に local を足しても、開いているエディタは読み直さない。
   const [openLocal, setOpenLocal] = useState(
-    () => params.get('local') === '1' || Boolean(params.get('row') && params.get('file')),
+    () => !fresh && (params.get('local') === '1' || Boolean(params.get('row') && params.get('file'))),
   );
   const [restoreSettled, setRestoreSettled] = useState(explicitOpen);
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -86,6 +94,7 @@ export const OfficePage = ({ appId }: { appId: OfficeAppId }) => {
   const [notice, setNotice] = useState<OfficeNotice | null>(null);
   const [staged, setStaged] = useState(false);
   const [stageError, setStageError] = useState<string | null>(null);
+  const [documentRevision, setDocumentRevision] = useState(0);
   const src = useMemo(() => {
     const query = new URLSearchParams({
       download: '1',
@@ -147,6 +156,7 @@ export const OfficePage = ({ appId }: { appId: OfficeAppId }) => {
     const key = `${boundRow}:${boundFile}`;
     if (openedKey.current === key) return;
     let cancelled = false;
+    if (iframeRef.current) setDocumentRevision((revision) => revision + 1);
     setStaged(false);
     setStageError(null);
     void (async () => {
@@ -158,8 +168,11 @@ export const OfficePage = ({ appId }: { appId: OfficeAppId }) => {
             throw new Error('missing');
           }
           const blob = await teamApi.getBlob(`ledger/rows/${boundRow}/files/${boundFile}`);
-          await stageOfficeFile(file.name, new Uint8Array(await blob.blob.arrayBuffer()), app.id);
+          const bytes = new Uint8Array(await blob.blob.arrayBuffer());
           if (cancelled) return;
+          await stageOfficeFile(file.name, bytes, app.id);
+          if (cancelled) return;
+          setOpenLocal(true);
           bindingRef.current = keepBinding ? { rowId: boundRow, fileId: boundFile } : null;
           if (keepBinding) writeOfficeBinding(app.id, boundRow, boundFile);
         } else if (!cancelled) {
@@ -182,10 +195,12 @@ export const OfficePage = ({ appId }: { appId: OfficeAppId }) => {
     const remember = (row: OfficeSaveRow) => {
       const fileId = bodyFileId(row.files);
       if (!row.id || !fileId) return;
+      writeOfficeBinding(app.id, row.id, fileId);
+      // 保存の完了前に別アプリへ移ったら、その URL は書き換えない。
+      if (!iframeRef.current) return;
       // 保存は file が毎回変わる。ここで先に合わせて、開いているエディタを読み直さない。
       openedKey.current = `${row.id}:${fileId}`;
       bindingRef.current = { rowId: row.id, fileId };
-      writeOfficeBinding(app.id, row.id, fileId);
       const next = new URLSearchParams(paramsRef.current);
       next.set('local', '1');
       next.set('row', row.id);
@@ -253,6 +268,29 @@ export const OfficePage = ({ appId }: { appId: OfficeAppId }) => {
       if (event.source !== iframeRef.current?.contentWindow) return;
       const data = event.data as { source?: string; type?: string; name?: string; bytes?: unknown };
       if (data?.source !== 'ibisoffice') return;
+      if (data.type === 'document-changed') {
+        setDocumentRevision((revision) => revision + 1);
+        return;
+      }
+      if (data.type === 'new') {
+        setDocumentRevision((revision) => revision + 1);
+        const path = officePathForFormat(typeof data.name === 'string' ? data.name : '');
+        if (path && path !== app.path) {
+          navigate(`${path}?fresh=1`);
+          return;
+        }
+        bindingRef.current = null;
+        clearOfficeBinding(app.id);
+        openedKey.current = ':';
+        const next = new URLSearchParams(paramsRef.current);
+        next.delete('row');
+        next.delete('file');
+        next.delete('bound');
+        next.set('local', '1');
+        setSearchParams(next, { replace: true });
+        setNotice(null);
+        return;
+      }
       const name = typeof data.name === 'string' ? data.name : app.template;
       if (data.type === 'save' || data.type === 'save-as') {
         if (!(data.bytes instanceof ArrayBuffer)) {
@@ -292,7 +330,7 @@ export const OfficePage = ({ appId }: { appId: OfficeAppId }) => {
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [app.template, downloadCarrier, setSearchParams]);
+  }, [app.id, app.path, app.template, downloadCarrier, navigate, setSearchParams]);
 
   if (!isLoading && enabled) {
     return (
@@ -305,6 +343,7 @@ export const OfficePage = ({ appId }: { appId: OfficeAppId }) => {
               ref={iframeRef}
               title={documentTitle}
               src={src}
+              onLoad={() => setDocumentRevision((revision) => revision + 1)}
               className='min-h-0 min-w-0 flex-1 border-0 bg-white'
             />
           ) : (
@@ -314,7 +353,7 @@ export const OfficePage = ({ appId }: { appId: OfficeAppId }) => {
               </p>
             </div>
           )}
-          <OfficeCopilot appId={app.id} iframeRef={iframeRef} />
+          <OfficeCopilot appId={app.id} iframeRef={iframeRef} documentRevision={documentRevision} />
           {notice ? (
             <div className='pointer-events-none absolute inset-x-0 bottom-12 z-10 flex justify-center px-4'>
               <div

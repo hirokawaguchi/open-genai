@@ -16,7 +16,7 @@ of the editor. Earlier undo steps of that window are replaced by that step.
 The first tools are read, replace, and insert: docx_get_text, docx_find_text,
 docx_replace_text, docx_insert_text, docx_insert_paragraph, xlsx_list_sheets,
 xlsx_get_cells, xlsx_set_cells, pptx_list_slides, pptx_get_slide,
-pptx_set_shape_text.
+pptx_set_shape_text, pptx_insert_shape, pptx_set_run_format.
 
 After an edit, the page lays the document out again, so the status bar and
 the pages show the text that was just written.
@@ -31,7 +31,42 @@ end. A draft the user has accepted is written with `docx_write_draft`, which
 replaces that range or inserts at the caret. A line break in the draft starts
 a new paragraph.
 
-The page fetches the editor at `pkg/ibis_office_app_bg.wasm?v=0.8.10-4`.
+`pptx_get_selection` reports the shapes selected on the slide being shown
+(shape id, kind, and text). `pptx_insert_shape` adds a text box or a preset
+shape, with optional text, on that slide. `size` on that call is the font
+size in points and is stored on the new text. `pptx_set_run_format` changes
+the character format of a shape that is already there, including the size.
+
+File > New stays in the embedding page. The open document is replaced by an
+empty file of the chosen kind, after the question about unsaved changes.
+The page is told with a `new` message carrying the extension (`docx`,
+`xlsx`, `pptx`). A different kind is opened by that page in the same tab.
+
+`docx_write_draft` turns a Markdown table in the draft into a document table.
+A table is a row of cells, a `|---|` line, and the rows under it. The lines
+before and after that stay paragraphs. `**text**` and `__text__` in a draft
+become bold in the document, including inside table cells, and the marks
+are not written. The same marks become bold in slide text
+(`pptx_set_shape_text`, `pptx_insert_shape`).
+
+`docx_get_selection` also reports the body table and, when unambiguous,
+the Word cell at the caret. `docx_list_tables` and `docx_get_table` read
+existing tables; `docx_set_table_cell` replaces the text of one cell.
+`xlsx_get_selection` reports the active sheet and selected range, and
+whether there are multiple ranges. The embedding page shows the exact
+target and values before applying cell edits. The editor keeps a local
+snapshot from the request and rejects the edit if the document has changed.
+
+`pptx_insert_table` adds a native editable slide table with a header row
+and bold spans in cells. `pptx_get_table` reads its cells.
+`pptx_set_table_cells` replaces the contents of a range of cells in one
+operation. The editor checks the range before changing the slide.
+
+Opening a local file successfully or closing a document sends a
+`document-changed` message to the embedding page, without document bytes.
+The page uses it to discard the previous document's chat.
+
+The page fetches the editor at `pkg/ibis_office_app_bg.wasm?v=0.8.10-13`.
 The file name does not change between images, and a browser keeps one wasm
 URL for a day. The query changes when this patch changes, so reloading the
 page after an image update fetches the new editor.

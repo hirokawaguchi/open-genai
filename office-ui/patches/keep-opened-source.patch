@@ -4,7 +4,7 @@ diff -ruN a/crates/ibis-doc-service/src/picture_file.rs b/crates/ibis-doc-servic
 @@ -29,6 +29,66 @@
      Ok(PictureFile { format, data, pixels })
  }
- 
+
 +/// A PNG or JPEG the page already holds, as base64. Nothing is read from disk.
 +pub(crate) fn from_encoded(text: &str) -> Result<PictureFile, ToolError> {
 +    let data = decode_base64(text).map_err(|msg| ToolError::invalid(msg))?;
@@ -70,16 +70,16 @@ diff -ruN a/crates/ibis-doc-service/src/picture_file.rs b/crates/ibis-doc-servic
      if data.starts_with(b"\x89PNG\r\n\x1a\n") && data.len() >= 24 && &data[12..16] == b"IHDR" {
 diff -ruN a/crates/ibis-doc-service/src/service.rs b/crates/ibis-doc-service/src/service.rs
 --- a/crates/ibis-doc-service/src/service.rs	2026-12-04 17:25:35
-+++ b/crates/ibis-doc-service/src/service.rs	2026-12-04 17:25:48
++++ b/crates/ibis-doc-service/src/service.rs	2026-12-05 06:59:14
 @@ -15,6 +15,7 @@
  use crate::catalog::{self, Access};
  use crate::error::ToolError;
  use crate::paths;
 +use crate::tools_app;
- 
+
  /// What the server was started with (design 4.2, 4.3, 5).
  #[derive(Clone, Debug)]
-@@ -240,6 +241,32 @@
+@@ -240,6 +241,45 @@
              }
          }
          Ok(result)
@@ -107,17 +107,30 @@ diff -ruN a/crates/ibis-doc-service/src/service.rs b/crates/ibis-doc-service/src
 +        open.source.save(open.document.presentation(), ibis_formats::SaveOptions::default()).map_err(|err| ToolError::new("internal", err.to_string()))
 +    }
 +
++    /// Edit the live slide model so its shape IDs still match the editor and its source.
++    pub fn use_live_slides(
++        &mut self, id: &str, presentation: ibis_doc_model::Presentation, source: &Source,
++    ) -> Result<(), ToolError> {
++        let open = self.open_document(id)?;
++        if open.kind != Kind::Presentation {
++            return Err(ToolError::new("unsupported_operation", "the open file is not a slide deck"));
++        }
++        open.document = Document::new(presentation);
++        open.source = source.clone();
++        Ok(())
++    }
++
 +    pub fn take_document(&mut self, id: &str) -> Option<ibis_doc_model::Document> {
 +        self.documents.remove(id).map(|open| open.document)
      }
  }
- 
+
 diff -ruN a/crates/ibis-doc-service/src/tools_app.rs b/crates/ibis-doc-service/src/tools_app.rs
 --- a/crates/ibis-doc-service/src/tools_app.rs	2026-12-04 17:25:36
 +++ b/crates/ibis-doc-service/src/tools_app.rs	2026-12-04 17:25:48
 @@ -240,7 +240,7 @@
  }
- 
+
  /// The bytes of a file read as the version `revision` says, opened as a new document.
 -fn open_data(service: &mut Service, data: Vec<u8>, path: PathBuf, revision: RevisionInfo, pinned: bool) -> Result<Value, ToolError> {
 +pub(crate) fn open_data(service: &mut Service, data: Vec<u8>, path: PathBuf, revision: RevisionInfo, pinned: bool) -> Result<Value, ToolError> {
@@ -126,26 +139,234 @@ diff -ruN a/crates/ibis-doc-service/src/tools_app.rs b/crates/ibis-doc-service/s
      {
 diff -ruN a/crates/ibis-doc-service/src/tools_docx.rs b/crates/ibis-doc-service/src/tools_docx.rs
 --- a/crates/ibis-doc-service/src/tools_docx.rs	2026-12-04 17:25:36
-+++ b/crates/ibis-doc-service/src/tools_docx.rs	2026-12-04 17:26:45
++++ b/crates/ibis-doc-service/src/tools_docx.rs	2026-12-05 07:13:41
 @@ -271,6 +271,14 @@
              schema: &|| object(&[document_id(), ("at", position_schema()), ("text", string("The text.")), ("author", string("Who a tracked change is written by while changes are tracked (default Assistant)."))], &["document_id", "at", "text"]),
              run: insert_text,
          },
 +        Tool {
 +            name: "docx_write_draft",
-+            description: "Replace a body range, or insert at a position, with a draft. Line breaks become new paragraphs. One of range or at is required.",
++            description: "Replace a body range, or insert at a position, with a draft. Line breaks become new paragraphs. A Markdown table becomes a document table. **text** and __text__ become bold. One of range or at is required.",
 +            access: Access::Edit,
 +            returns_content: false,
-+            schema: &|| object(&[document_id(), ("text", string("The draft. A line break starts a new paragraph.")), ("at", position_schema()), ("range", range_schema())], &["document_id", "text"]),
++            schema: &|| object(&[document_id(), ("text", string("The draft. A line break starts a new paragraph. A Markdown table (| a | b |, then |---|---|, then rows) becomes a table.")), ("at", position_schema()), ("range", range_schema())], &["document_id", "text"]),
 +            run: write_draft,
 +        },
          Tool { name: "docx_delete_text", description: "Delete the text of a range. While changes are tracked (docx_set_track_changes) the text is marked deleted, not removed.", access: Access::Edit, returns_content: false, schema: &|| object(&[document_id(), ("range", range_schema()), ("author", string("Who a tracked change is written by while changes are tracked (default Assistant)."))], &["document_id", "range"]), run: delete_text },
          Tool {
              name: "docx_replace_text",
-@@ -772,10 +780,50 @@
+@@ -696,18 +704,28 @@
+     let table = tables.get(n).ok_or_else(|| ToolError::new("out_of_range", format!("table {n}: the body has {} tables", tables.len())))?;
+     let r = table.rows.get(row).ok_or_else(|| ToolError::new("out_of_range", format!("row {row}: the table has {} rows", table.rows.len())))?;
+     let cell = r.cells.get(column).ok_or_else(|| ToolError::new("out_of_range", format!("column {column}: the row has {} cells", r.cells.len())))?;
++    if cell.merge == ibis_doc_model::flow::VerticalMerge::Continue {
++        return Err(ToolError::new("merged_table_cell", "this cell is covered by a vertical merge"));
++    }
+     let paragraphs: Vec<&FlowParagraph> = cell.blocks.iter().filter_map(|b| if let Block::Paragraph(p) = b { Some(p) } else { None }).collect();
+     if paragraphs.len() != 1 || cell.blocks.len() != 1 {
+-        return Err(ToolError::new("unsupported_operation", "the cell has more than one paragraph or something else in it"));
++        return Err(ToolError::new("unsupported_word_table_cell", "the cell must contain a single paragraph"));
+     }
+     let p = paragraphs[0];
++    if p.runs.iter().any(|run| !matches!(run.kind, FlowRunKind::Text(_)) || run.control.is_some()) {
++        return Err(ToolError::new("unsupported_word_table_cell", "the cell contains non-text content"));
++    }
+     let length = p.runs.iter().map(|r| r.len()).sum::<usize>();
+     let mut commands = Vec::new();
+     if length > 0 {
+         commands.push(FlowCommand::Delete { from: FlowPos::new(p.id, 0), to: FlowPos::new(p.id, length) });
+     }
+     if !text.is_empty() {
+-        commands.push(FlowCommand::InsertText { at: FlowPos::new(p.id, 0), text: text.to_string(), format: None });
++        let format = p.runs.first().map(|run| ibis_doc_model::flow_command::InsertFormat {
++            format: run.format.clone(),
++            char_style: run.char_style.clone(),
++        });
++        commands.push(FlowCommand::InsertText { at: FlowPos::new(p.id, 0), text: text.to_string(), format });
+     }
+     if commands.is_empty() {
+         return Ok(edited(id, open, json!({ "changed": false }), Vec::new()));
+@@ -772,10 +790,262 @@
      Ok(edited(id, open, json!({ "paragraph": number }), Vec::new()))
  }
- 
+
++/// `**text**` or `__text__` on one line. An unclosed mark stays as characters.
++fn marked_span(line: &str) -> Option<(String, &str)> {
++    let marker = if line.starts_with("**") {
++        "**"
++    } else if line.starts_with("__") {
++        "__"
++    } else {
++        return None;
++    };
++    let after = &line[marker.len()..];
++    let end = after.find(marker)?;
++    if end == 0 {
++        return None;
++    }
++    let text = &after[..end];
++    if text.contains('\n') {
++        return None;
++    }
++    Some((text.to_string(), &after[end + marker.len()..]))
++}
++
++/// The words, and the character ranges that were marked bold. The marks themselves are not in the words.
++pub(crate) fn markdown_plain(line: &str) -> (String, Vec<(usize, usize)>) {
++    let mut text = String::new();
++    let mut spans = Vec::new();
++    let mut rest = line;
++    let mut at = 0usize;
++    while !rest.is_empty() {
++        if let Some((piece, next)) = marked_span(rest) {
++            let n = piece.chars().count();
++            if n > 0 {
++                spans.push((at, at + n));
++                text.push_str(&piece);
++                at += n;
++            }
++            rest = next;
++            continue;
++        }
++        let ch = rest.chars().next().unwrap();
++        text.push(ch);
++        rest = &rest[ch.len_utf8()..];
++        at += 1;
++    }
++    (text, spans)
++}
++
++#[derive(Clone)]
++struct DraftCell {
++    text: String,
++    bold: Vec<(usize, usize)>,
++}
++
++/// A cell's text. Backticks around the whole cell are markup. Bold marks become ranges.
++fn draft_cell(cell: &str) -> DraftCell {
++    let mut body = cell.trim().to_string();
++    if body.len() >= 2 && body.starts_with('`') && body.ends_with('`') {
++        body = body[1..body.len() - 1].trim().to_string();
++    }
++    let (text, bold) = markdown_plain(&body);
++    DraftCell { text, bold }
++}
++
++fn draft_row(line: &str) -> Vec<DraftCell> {
++    let trimmed = line.trim();
++    let inner = trimmed.strip_prefix('|').unwrap_or(trimmed);
++    let inner = inner.strip_suffix('|').unwrap_or(inner);
++    inner.split('|').map(draft_cell).collect()
++}
++
++/// The `|---|---|` line under a Markdown header. A line of dashes without a pipe stays text.
++fn draft_rule(line: &str) -> bool {
++    let trimmed = line.trim();
++    if !trimmed.contains('|') {
++        return false;
++    }
++    let parts: Vec<&str> = trimmed.trim_matches('|').split('|').collect();
++    !parts.is_empty()
++        && parts.iter().all(|cell| {
++            let core = cell.trim().trim_matches(':');
++            core.len() >= 3 && core.chars().all(|ch| ch == '-')
++        })
++}
++
++fn draft_is_row(line: &str) -> bool {
++    let trimmed = line.trim();
++    trimmed.starts_with('|') && trimmed.matches('|').count() >= 2 && !draft_rule(trimmed)
++}
++
++enum DraftPiece {
++    Lines(Vec<String>),
++    Table(Vec<Vec<DraftCell>>),
++}
++
++/// Prose lines, and a Markdown table (a header row, a rule, then rows) as cells.
++fn draft_pieces(lines: &[String]) -> Vec<DraftPiece> {
++    let mut pieces = Vec::new();
++    let mut text = Vec::new();
++    let mut i = 0;
++    while i < lines.len() {
++        if draft_is_row(&lines[i]) && i + 1 < lines.len() && draft_rule(&lines[i + 1]) {
++            if !text.is_empty() {
++                pieces.push(DraftPiece::Lines(std::mem::take(&mut text)));
++            }
++            let start = i;
++            let mut rows = vec![draft_row(&lines[i])];
++            i += 2;
++            while i < lines.len() && draft_is_row(&lines[i]) {
++                rows.push(draft_row(&lines[i]));
++                i += 1;
++            }
++            let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
++            if columns == 0 || columns > 63 || rows.len() > 500 {
++                pieces.push(DraftPiece::Lines(lines[start..i].to_vec()));
++                continue;
++            }
++            for row in &mut rows {
++                row.resize(columns, DraftCell { text: String::new(), bold: Vec::new() });
++            }
++            pieces.push(DraftPiece::Table(rows));
++            continue;
++        }
++        text.push(lines[i].clone());
++        i += 1;
++    }
++    if !text.is_empty() {
++        pieces.push(DraftPiece::Lines(text));
++    }
++    pieces
++}
++
++fn mark_bold(service: &mut Service, id: &str, paragraph: usize, offset: usize, spans: &[(usize, usize)]) -> Result<(), ToolError> {
++    for (start, end) in spans {
++        set_run_format(
++            service,
++            &json!({
++                "document_id": id,
++                "range": {
++                    "from": { "paragraph": paragraph, "offset": offset + start },
++                    "to": { "paragraph": paragraph, "offset": offset + end }
++                },
++                "bold": true
++            }),
++        )?;
++    }
++    Ok(())
++}
++
++fn body_table_ids(service: &mut Service, id: &str) -> Result<std::collections::HashSet<u32>, ToolError> {
++    let open = service.open_document(id)?;
++    let flow = flow_of(open)?;
++    Ok(flow.body.iter().filter_map(|block| if let Block::Table(table) = block { Some(table.id) } else { None }).collect())
++}
++
++/// Bold ranges inside the table `insert_table` just added. Cell paragraphs are not body paragraphs, so the range tool cannot see them.
++fn bold_inserted_table(service: &mut Service, id: &str, before: &std::collections::HashSet<u32>, cells: &[Vec<DraftCell>]) -> Result<(), ToolError> {
++    let open = service.open_document(id)?;
++    let flow = flow_of(open)?;
++    let Some(table) = flow.body.iter().filter_map(|block| if let Block::Table(table) = block { Some(table) } else { None }).find(|table| !before.contains(&table.id)) else {
++        return Ok(());
++    };
++    let mut commands = Vec::new();
++    for (r, row) in cells.iter().enumerate() {
++        for (c, cell) in row.iter().enumerate() {
++            let Some(paragraph) = table.rows.get(r).and_then(|row| row.cells.get(c)).and_then(|cell| cell.blocks.iter().find_map(|block| if let Block::Paragraph(p) = block { Some(p.id) } else { None })) else {
++                continue;
++            };
++            for (start, end) in &cell.bold {
++                commands.push(FlowCommand::SetRunFormat { from: FlowPos::new(paragraph, *start), to: FlowPos::new(paragraph, *end), change: RunChange::Bold(true) });
++            }
++        }
++    }
++    if !commands.is_empty() {
++        execute(open, vec![Command::Flow(FlowCommand::Many(commands))])?;
++    }
++    Ok(())
++}
++
 +fn write_draft(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
 +    let id = args.str_arg("document_id")?.to_string();
 +    let raw = args.str_arg("text")?.replace('\r', "");
@@ -156,7 +377,7 @@ diff -ruN a/crates/ibis-doc-service/src/tools_docx.rs b/crates/ibis-doc-service/
 +    if lines.is_empty() {
 +        return Err(ToolError::invalid("text is empty"));
 +    }
-+    let (paragraph, offset, deleting) = {
++    let (mut paragraph, mut offset, deleting) = {
 +        let open = service.open_document(&id)?;
 +        let flow = flow_of(open)?;
 +        if args.get("range").is_some_and(|value| !value.is_null()) {
@@ -173,13 +394,48 @@ diff -ruN a/crates/ibis-doc-service/src/tools_docx.rs b/crates/ibis-doc-service/
 +        let open = service.open_document(&id)?;
 +        execute(open, vec![Command::Flow(FlowCommand::Delete { from, to })])?;
 +    }
-+    if !lines[0].is_empty() {
-+        insert_text(service, &json!({ "document_id": id, "at": { "paragraph": paragraph, "offset": offset }, "text": lines[0] }))?;
++    let mut at_caret = true;
++    let mut tables = 0;
++    for piece in draft_pieces(&lines) {
++        match piece {
++            DraftPiece::Lines(block) => {
++                for line in block {
++                    let (text, spans) = markdown_plain(&line);
++                    if at_caret {
++                        if !text.is_empty() {
++                            insert_text(service, &json!({ "document_id": id, "at": { "paragraph": paragraph, "offset": offset }, "text": text }))?;
++                            mark_bold(service, &id, paragraph, offset, &spans)?;
++                        }
++                        at_caret = false;
++                    } else {
++                        insert_paragraph(service, &json!({ "document_id": id, "paragraph": paragraph, "position": "after", "text": text }))?;
++                        paragraph += 1;
++                        mark_bold(service, &id, paragraph, 0, &spans)?;
++                    }
++                }
++            }
++            DraftPiece::Table(cells) => {
++                let rows = cells.len();
++                let columns = cells.first().map(Vec::len).unwrap_or(0);
++                let plain: Vec<Vec<String>> = cells.iter().map(|row| row.iter().map(|cell| cell.text.clone()).collect()).collect();
++                let before = body_table_ids(service, &id)?;
++                if at_caret && offset == 0 {
++                    // The table takes the place in front of this paragraph. The paragraph stays, for the lines after the table.
++                    insert_table(service, &json!({ "document_id": id, "at": { "paragraph": paragraph, "offset": 0 }, "rows": rows, "columns": columns, "cells": plain }))?;
++                } else {
++                    // A paragraph after the table, then the table in front of that paragraph, so the lines after have somewhere to go.
++                    insert_paragraph(service, &json!({ "document_id": id, "paragraph": paragraph, "position": "after", "text": "" }))?;
++                    paragraph += 1;
++                    insert_table(service, &json!({ "document_id": id, "at": { "paragraph": paragraph, "offset": 0 }, "rows": rows, "columns": columns, "cells": plain }))?;
++                    offset = 0;
++                    at_caret = true;
++                }
++                bold_inserted_table(service, &id, &before, &cells)?;
++                tables += 1;
++            }
++        }
 +    }
-+    for (step, line) in lines.iter().enumerate().skip(1) {
-+        insert_paragraph(service, &json!({ "document_id": id, "paragraph": paragraph + step - 1, "position": "after", "text": line }))?;
-+    }
-+    Ok(json!({ "written": lines.len() }))
++    Ok(json!({ "written": lines.len(), "tables": tables }))
 +}
 +
  fn insert_picture(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
@@ -194,10 +450,341 @@ diff -ruN a/crates/ibis-doc-service/src/tools_docx.rs b/crates/ibis-doc-service/
      let open = service.open_document(id)?;
      let flow = flow_of(open)?;
      let at = flow_pos(flow, args.get("at").unwrap_or(&Value::Null), "at")?;
+@@ -789,4 +1059,44 @@
+     let size = ibis_doc_model::EmuSize::new((w * 12700.0).round() as i64, (h * 12700.0).round() as i64);
+     execute(open, vec![Command::Flow(FlowCommand::InsertPicture { at, media, size })])?;
+     Ok(edited(id, open, json!({ "width": w, "height": h }), Vec::new()))
++}
++
++#[cfg(test)]
++mod draft_table_tests {
++    use super::{draft_pieces, DraftPiece};
++
++    fn lines(text: &str) -> Vec<String> {
++        text.lines().map(str::to_string).collect()
++    }
++
++    #[test]
++    fn a_markdown_table_is_cells_and_the_rule_is_dropped() {
++        let pieces = draft_pieces(&lines("物品借用書\n\n| 品名 | 数量 |\n|------|------|\n| 鉛筆 | 1 |\n\n返却予定日"));
++        assert!(matches!(&pieces[0], DraftPiece::Lines(block) if block.as_slice() == ["物品借用書", ""]));
++        match &pieces[1] {
++            DraftPiece::Table(rows) => {
++                assert_eq!(rows[0][0].text, "品名");
++                assert!(rows[0][0].bold.is_empty());
++                assert_eq!(rows[1][0].text, "鉛筆");
++            }
++            DraftPiece::Lines(_) => panic!("table"),
++        }
++        assert!(matches!(&pieces[2], DraftPiece::Lines(block) if block.as_slice() == ["", "返却予定日"]));
++    }
++
++    #[test]
++    fn bold_marks_become_a_range_and_leave_the_words() {
++        let (text, spans) = super::markdown_plain("借用者は**善良な**管理者");
++        assert_eq!(text, "借用者は善良な管理者");
++        assert_eq!(spans, vec![(4, 7)]);
++        let (text, spans) = super::markdown_plain("**閉じない");
++        assert_eq!(text, "**閉じない");
++        assert!(spans.is_empty());
++    }
++
++    #[test]
++    fn a_pipe_in_prose_stays_a_line() {
++        let pieces = draft_pieces(&lines("a | b\n| これは表ではない |"));
++        assert!(matches!(pieces[0], DraftPiece::Lines(ref block) if block.len() == 2));
++    }
+ }
 diff -ruN a/crates/ibis-doc-service/src/tools_pptx.rs b/crates/ibis-doc-service/src/tools_pptx.rs
 --- a/crates/ibis-doc-service/src/tools_pptx.rs	2026-12-04 17:25:36
-+++ b/crates/ibis-doc-service/src/tools_pptx.rs	2026-12-04 17:25:48
-@@ -812,7 +812,11 @@
++++ b/crates/ibis-doc-service/src/tools_pptx.rs	2026-12-05 06:58:56
+@@ -4,7 +4,7 @@
+ //! The `pptx_*` tools (design 6.4). A slide is numbered from 1 (or named by its `slide_id`); a shape by its `shape_id`. Lengths are points.
+
+ use ibis_doc_model::{Presentation, Shape, ShapeKind, Slide, Stroke};
+-use ibis_doc_model::text::TextBody;
++use ibis_doc_model::text::{Run, TextBody, TextStyle};
+ use ibis_formats::Kind;
+ use serde_json::{Value, json};
+
+@@ -266,6 +266,22 @@
+ pub(crate) fn edit_tools() -> Vec<Tool> {
+     vec![
+         Tool {
++            name: "pptx_insert_table",
++            description: "Insert an editable table with a header row and cell text into a slide.",
++            access: Access::Edit,
++            returns_content: false,
++            schema: &|| object(&[document_id(), slide_arg(), ("cells", table_cells_schema()), ("frame", json!({ "type": "object", "description": "Optional x, y, width and height in points.", "properties": { "x": {"type": "number"}, "y": {"type": "number"}, "width": {"type": "number"}, "height": {"type": "number"} } })), ("size", json!({ "type": "number", "description": "Font size in points." }))], &["document_id", "slide", "cells"]),
++            run: insert_table,
++        },
++        Tool {
++            name: "pptx_set_table_cells",
++            description: "Write a rectangle of cells in an existing table without resizing it. Null cells stay unchanged.",
++            access: Access::Edit,
++            returns_content: false,
++            schema: &|| object(&[document_id(), slide_arg(), ("shape", integer("The table shape's id.")), ("row", integer("Start row (0-based).")), ("column", integer("Start column (0-based).")), ("cells", table_cells_schema())], &["document_id", "slide", "shape", "row", "column", "cells"]),
++            run: set_table_cells,
++        },
++        Tool {
+             name: "pptx_set_shape_text",
+             description: "Replace the text of a shape (lines are paragraphs).",
+             access: Access::Edit,
+@@ -409,9 +425,201 @@
+         let open = service.open_document(id)?;
+         shape_id(open, args.usize_arg("slide")?, args.usize_arg("shape")? as u64)?
+     };
+-    pptx_edit(service, id, vec![Command::SetText { slide, shape, text: args.str_arg("text")?.to_string() }], json!({}))
++    let (plain, spans) = crate::tools_docx::markdown_plain(args.str_arg("text")?);
++    let mut commands = vec![Command::SetText { slide, shape, text: plain }];
++    for (start, end) in spans {
++        commands.push(Command::SetCharacterFormat { slide, shape, start, end, format: CharacterFormat { bold: Some(true), ..CharacterFormat::default() } });
++    }
++    pptx_edit(service, id, commands, json!({}))
+ }
+
++/// `**text**` in a shape becomes a bold run. The marks are not kept. Font size already on the run stays.
++fn bold_markdown_body(body: &mut TextBody) {
++    for paragraph in &mut body.paragraphs {
++        let source: String = paragraph.runs.iter().map(|run| run.text.as_str()).collect();
++        let (plain, spans) = crate::tools_docx::markdown_plain(&source);
++        if spans.is_empty() {
++            continue;
++        }
++        let base = paragraph.runs.first().map(|run| run.style.clone()).unwrap_or_default();
++        let chars: Vec<char> = plain.chars().collect();
++        let mut runs = Vec::new();
++        let mut cursor = 0usize;
++        for (start, end) in spans {
++            if start > cursor {
++                runs.push(Run { text: chars[cursor..start].iter().collect(), style: base.clone() });
++            }
++            if end > start {
++                let mut style = base.clone();
++                style.bold = Some(true);
++                runs.push(Run { text: chars[start..end].iter().collect(), style });
++            }
++            cursor = end;
++        }
++        if cursor < chars.len() {
++            runs.push(Run { text: chars[cursor..].iter().collect(), style: base });
++        }
++        paragraph.runs = runs;
++    }
++}
++
++fn table_cells_schema() -> Value {
++    json!({ "type": "array", "items": { "type": "array", "items": { "type": ["string", "null"] } } })
++}
++
++fn table_cells(args: &Value) -> Result<Vec<Vec<Option<String>>>, ToolError> {
++    let cells: Vec<Vec<Option<String>>> = serde_json::from_value(args["cells"].clone())
++        .map_err(|_| ToolError::invalid("cells is a rectangular array of strings or null"))?;
++    let columns = cells.first().map_or(0, Vec::len);
++    if columns == 0 || cells.is_empty() || cells.iter().any(|row| row.len() != columns) {
++        return Err(ToolError::invalid("cells must be a non-empty rectangle"));
++    }
++    if cells.len() > 40 || columns > 20 || cells.len() * columns > 400 {
++        return Err(ToolError::new("table_too_large", "up to 40 rows, 20 columns and 400 cells"));
++    }
++    Ok(cells)
++}
++
++fn insert_table(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
++    let id = args.str_arg("document_id")?;
++    let number = args.usize_arg("slide")?;
++    let cells = table_cells(args)?;
++    let (rows, columns) = (cells.len(), cells[0].len());
++    let font_size = args.get("size").map(|v| parse_size("size", v)).transpose()?;
++    let frame = args.get("frame");
++    if frame.is_some_and(|v| !v.is_object()) {
++        return Err(ToolError::invalid("frame is an object"));
++    }
++    let length = |key| -> Result<Option<i64>, ToolError> {
++        frame.and_then(|v| v.get(key)).map(|v| {
++            v.as_f64().filter(|n| (0.0..=100_000.0).contains(n))
++                .map(|n| (n * EMU_PER_POINT).round() as i64)
++                .ok_or_else(|| ToolError::invalid(format!("frame.{key} must be a non-negative length in points")))
++        }).transpose()
++    };
++    let open = service.open_document(id)?;
++    let presentation = presentation_of(open)?;
++    let slide = slide_at(presentation, number)?;
++    let size = presentation.size_of(slide);
++    let width = length("width")?.unwrap_or((columns as i64 * 1_524_000).clamp(size.width / 2, size.width * 9 / 10));
++    let requested_height = length("height")?;
++    let does_not_fit = || ToolError::new("table_does_not_fit", "the table does not fit within the slide");
++    if width < columns as i64 * 254_000 || width > size.width || requested_height == Some(0) {
++        return Err(does_not_fit());
++    }
++    let mut table = ibis_doc_model::Table::new_grid(rows, columns, width, rows as i64 * 370_840);
++    for (r, values) in cells.into_iter().enumerate() {
++        for (c, value) in values.into_iter().enumerate() {
++            let body = &mut table.rows[r].cells[c].text;
++            body.set_text(value.as_deref().unwrap_or(""));
++            // Write sizes and header bold on runs so they survive saving/reopening.
++            for paragraph in &mut body.paragraphs {
++                for run in &mut paragraph.runs {
++                    if r == 0 {
++                        run.style.bold = Some(true);
++                    }
++                    run.style.font_size = font_size;
++                }
++            }
++            if let Some(size) = font_size {
++                body.style.font_size = size;
++            }
++            bold_markdown_body(body);
++        }
++    }
++    let heights: Vec<_> = table.rows.iter().map(|row| row.height.max(table.row_text_height(row))).collect();
++    for (row, height) in table.rows.iter_mut().zip(heights) {
++        row.height = height;
++    }
++    let height = table.rows.iter().map(|row| row.height).sum::<i64>().max(requested_height.unwrap_or(0));
++    let x = length("x")?.unwrap_or((size.width - width) / 2);
++    let y = length("y")?.unwrap_or((size.height - height) / 2);
++    if x < 0 || y < 0 || x + width > size.width || y + height > size.height {
++        return Err(does_not_fit());
++    }
++    let (slide, index) = (slide.id, slide.shapes.len());
++    let shape_id = open.document.ids().new_shape_id();
++    let shape = Shape::new(shape_id, EmuRect::new(x, y, width, height), ShapeKind::Table(Box::new(table)));
++    pptx_edit(service, id, vec![Command::InsertShape { slide, shapes: vec![(index, shape)] }], json!({ "shape": shape_id.0, "rows": rows, "columns": columns }))
++}
++
++fn set_table_cells(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
++    let id = args.str_arg("document_id")?;
++    let number = args.usize_arg("slide")?;
++    let shape_n = args.usize_arg("shape")? as u64;
++    let (row, column) = (args.usize_arg("row")?, args.usize_arg("column")?);
++    let values = table_cells(args)?;
++    let open = service.open_document(id)?;
++    let (slide, shape) = shape_id(open, number, shape_n)?;
++    let target = slide_at(presentation_of(open)?, number)?.shape(shape);
++    let Some(ShapeKind::Table(table)) = target.map(|shape| &shape.kind) else {
++        return Err(ToolError::new("not_a_table", "select a table shape"));
++    };
++    let out_of_range = || ToolError::new("out_of_range", "the range is outside the table");
++    if row.checked_add(values.len()).is_none_or(|end| end > table.rows.len())
++        || column.checked_add(values[0].len()).is_none_or(|end| end > table.columns.len())
++    {
++        return Err(out_of_range());
++    }
++    let mut commands = Vec::new();
++    for (r, line) in values.into_iter().enumerate() {
++        for (c, value) in line.into_iter().enumerate() {
++            let Some(text) = value else { continue };
++            let (row, column) = (row + r, column + c);
++            let cell = table.rows[row].cells.get(column).ok_or_else(out_of_range)?;
++            if cell.merged {
++                return Err(ToolError::new("merged_table_cell", "the cell is covered by a merged cell"));
++            }
++            let mut body = cell.text.clone();
++            body.set_text(&text);
++            bold_markdown_body(&mut body);
++            commands.push(Command::InCell { row, column, command: Box::new(Command::SetTextBody { slide, shape, body }) });
++        }
++    }
++    if commands.is_empty() {
++        return Err(ToolError::invalid("no cell text to change"));
++    }
++    let count = commands.len();
++    pptx_edit(service, id, commands, json!({ "cells_written": count }))
++}
++
++#[cfg(test)]
++mod slide_table_tests {
++    use super::*;
++
++    #[test]
++    fn insert_save_read_and_change_cells() {
++        let mut service = Service::new(&[], false, crate::Limits::default());
++        let blank = ibis_formats::blank_file(Kind::Presentation).unwrap();
++        let doc = service.open_bytes("slides.pptx", blank).unwrap();
++        service.call("pptx_insert_table", &json!({
++            "document_id": doc, "slide": 1, "size": 20,
++            "cells": [["品目", "数量"], ["**鉛筆**", "02"]]
++        })).unwrap();
++        let bytes = service.edited_bytes(&doc).unwrap();
++        let reopened = service.open_bytes("saved.pptx", bytes).unwrap();
++        let slide = service.call("pptx_get_slide", &json!({ "document_id": reopened, "slide": 1 })).unwrap();
++        let shape = &slide["shapes"][0]["shape_id"];
++        let args = json!({ "document_id": reopened, "slide": 1, "shape": shape });
++        let read = service.call("pptx_get_table", &args).unwrap();
++        assert_eq!(read["rows"][1]["cells"][0]["text"], "鉛筆");
++        assert_eq!(read["rows"][1]["cells"][1]["text"], "02");
++        let fail = service.call("pptx_set_table_cells", &json!({
++            "document_id": reopened, "slide": 1, "shape": shape,
++            "row": 1, "column": 1, "cells": [["3", "outside"]]
++        }));
++        assert!(fail.is_err());
++        assert!(!service.can_undo(&reopened));
++        service.call("pptx_set_table_cells", &json!({
++            "document_id": reopened, "slide": 1, "shape": shape,
++            "row": 1, "column": 0, "cells": [[null, "**3**"]]
++        })).unwrap();
++        let read = service.call("pptx_get_table", &args).unwrap();
++        assert_eq!(read["rows"][1]["cells"][0]["text"], "鉛筆");
++        assert_eq!(read["rows"][1]["cells"][1]["text"], "3");
++    }
++}
++
+ fn replace_text(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+     let id = args.str_arg("document_id")?;
+     let (find, replace) = (args.str_arg("find")?, args.str_arg("replace")?);
+@@ -712,13 +920,26 @@
+         return Err(ToolError::invalid("frame.width and frame.height are above 0"));
+     }
+     let text = args.opt_str("text")?.unwrap_or("");
++    let font_size = match args.get("size") {
++        None | Some(serde_json::Value::Null) => None,
++        Some(value) => Some(parse_size("size", value)?),
++    };
+     let open = service.open_document(id)?;
+     let slide = slide_id(open, number)?;
+     let shape_n = open.document.ids().new_shape_id();
+     let emu = |pt: f64| (pt * EMU_PER_POINT).round() as i64;
+     let frame = EmuRect::new(emu(x), emu(y), emu(w), emu(h));
+     let shape = if kind == "text_box" {
+-        Shape::text_box(shape_n, frame, text)
++        let mut body = TextBody::plain(&text, TextStyle { font_size: font_size.unwrap_or(TextStyle::default().font_size), ..TextStyle::default() });
++        if let Some(size) = font_size {
++            for paragraph in &mut body.paragraphs {
++                for run in &mut paragraph.runs {
++                    run.style.font_size = Some(size);
++                }
++            }
++        }
++        bold_markdown_body(&mut body);
++        Shape::new(shape_n, frame, ShapeKind::TextBox(body))
+     } else {
+         // A preset shape or a line takes the theme's accent 1 (the fill) and its darker outline, as PowerPoint's default shape.
+         let accent = theme_colour(open, "accent1", 0.0)?;
+@@ -729,8 +950,21 @@
+         } else {
+             let geometry = ibis_formats::geometry::preset(&kind).ok_or_else(|| ToolError::invalid(format!("kind is text_box, line or a preset shape's name; {kind} is none")))?;
+             let mut auto = ibis_doc_model::AutoShape::new(geometry, Fill::Solid(accent), Some(stroke));
+-            let style = ibis_doc_model::text::TextStyle { color: ibis_doc_model::Rgb::WHITE, align: ibis_doc_model::text::TextAlign::Center, ..Default::default() };
++            let style = ibis_doc_model::text::TextStyle {
++                color: ibis_doc_model::Rgb::WHITE,
++                align: ibis_doc_model::text::TextAlign::Center,
++                font_size: font_size.unwrap_or(TextStyle::default().font_size),
++                ..Default::default()
++            };
+             let mut body = TextBody::plain(text, style);
++            if let Some(size) = font_size {
++                for paragraph in &mut body.paragraphs {
++                    for run in &mut paragraph.runs {
++                        run.style.font_size = Some(size);
++                    }
++                }
++            }
++            bold_markdown_body(&mut body);
+             body.anchor = ibis_doc_model::text::VerticalAnchor::Middle;
+             auto.text = Some(body);
+             Shape::new(shape_n, frame, ShapeKind::Auto(auto))
+@@ -812,7 +1046,11 @@
      };
      let (x, y) = (field("x")?, field("y")?);
      let (width, height) = (crate::picture_file::length_arg(frame.and_then(|f| f.get("width")), "frame.width")?, crate::picture_file::length_arg(frame.and_then(|f| f.get("height")), "frame.height")?);
@@ -210,13 +797,37 @@ diff -ruN a/crates/ibis-doc-service/src/tools_pptx.rs b/crates/ibis-doc-service/
      let open = service.open_document(id)?;
      let slide = slide_id(open, number)?;
      let page = {
+diff -ruN a/crates/ibis-doc-service/src/tools_xlsx.rs b/crates/ibis-doc-service/src/tools_xlsx.rs
+--- a/crates/ibis-doc-service/src/tools_xlsx.rs	2026-12-05 07:13:44
++++ b/crates/ibis-doc-service/src/tools_xlsx.rs	2026-12-05 07:13:48
+@@ -394,7 +394,19 @@
+     }
+     let values = args.get("values").ok_or_else(|| ToolError::invalid("values is required"))?;
+     let open = service.open_document(id)?;
+-    let (sheet, _) = sheet_id(open, args.str_arg("sheet")?)?;
++    let sheets = sheets_of(open)?;
++    let (index, _, model) = find_sheet(&sheets, args.str_arg("sheet")?)?;
++    let sheet = open.document.presentation().slides[*index].id;
++    if model.merges.iter().any(|merge| {
++        let row = merge.first_row.max(range.first_row);
++        let column = merge.first_column.max(range.first_column);
++        let last_row = merge.last_row.min(range.last_row);
++        let last_column = merge.last_column.min(range.last_column);
++        row <= last_row && column <= last_column
++            && (row != merge.first_row || column != merge.first_column || row != last_row || column != last_column)
++    }) {
++        return Err(ToolError::new("merged_table_cell", "the range contains cells covered by a merge"));
++    }
+     let mut edits = Vec::with_capacity(count);
+     match values {
+         Value::Array(grid) => {
 diff -ruN a/crates/ibis-office-app/src/lib.rs b/crates/ibis-office-app/src/lib.rs
 --- a/crates/ibis-office-app/src/lib.rs	2026-12-04 17:25:36
 +++ b/crates/ibis-office-app/src/lib.rs	2026-12-04 17:25:48
 @@ -1040,6 +1040,15 @@
          with_app(|cx| crate::shell::host_editor::with_editor(cx, |editor, _, _| editor.file_name.as_ref().map(|n| n.to_string()).unwrap_or_default())).flatten().unwrap_or_default()
      }
- 
+
 +    /// One tool against the document this page has open. The bytes stay in the page.
 +    #[wasm_bindgen]
 +    pub fn office_tool(name: String, args_json: String) -> String {
@@ -267,11 +878,11 @@ diff -ruN a/crates/ibis-office-app/src/lib.rs b/crates/ibis-office-app/src/lib.r
                  crate::shell::app::new_file_in_page(kind, cx);
 diff -ruN a/crates/ibis-office-docx/src/editing.rs b/crates/ibis-office-docx/src/editing.rs
 --- a/crates/ibis-office-docx/src/editing.rs	2026-12-04 17:25:39
-+++ b/crates/ibis-office-docx/src/editing.rs	2026-12-04 17:30:34
++++ b/crates/ibis-office-docx/src/editing.rs	2026-12-05 07:10:47
 @@ -526,6 +526,50 @@
          .map(|(_, c)| if matches!(c, '\u{b}' | '\u{c}' | '\u{e}') { '\n' } else { c }).collect()
  }
- 
+
 +fn json_string(text: &str) -> String {
 +    let mut out = String::from("\"");
 +    for c in text.chars() {
@@ -319,7 +930,7 @@ diff -ruN a/crates/ibis-office-docx/src/editing.rs b/crates/ibis-office-docx/src
  #[ibis_office_macros::editor_ext(EditingExt)]
  impl SlideEditor {
      pub fn flow(&self) -> Option<&Arc<FlowDocument>> {
-@@ -544,6 +588,36 @@
+@@ -544,6 +588,56 @@
          let (a, b) = self.text_selection()?;
          let doc = self.flow()?;
          Some(if self.before(doc, b, a) { (b, a) } else { (a, b) })
@@ -343,6 +954,26 @@ diff -ruN a/crates/ibis-office-docx/src/editing.rs b/crates/ibis-office-docx/src
 +        let start_n = index.get(&start.para).copied();
 +        let end_n = index.get(&end.para).copied();
 +        let collapsed_json = if collapsed { "true" } else { "false" };
++        let word_table = if let (
++            Some((Container::Cell { table, row, cell }, _)),
++            Some((Container::Cell { table: end_table, row: end_row, cell: end_cell }, _)),
++        ) = (flow_command::locate(doc, start.para), flow_command::locate(doc, end.para))
++            && table == end_table
++        {
++            doc.body.iter().filter_map(|block| match block {
++                Block::Table(item) => Some(item),
++                _ => None,
++            }).position(|item| item.id == table)
++                .map(|table| (table, (row == end_row && cell == end_cell && !self.has_extra_selections()).then_some((row, cell))))
++        } else {
++            None
++        };
++        if let Some((table, cell)) = word_table {
++            let address = cell.map_or_else(String::new, |(row, column)| format!(r#","row":{row},"column":{column}"#));
++            return Some(format!(
++                r#"{{"selected":true,"collapsed":{collapsed_json},"text":{quote},"place":"outside","word_table":{{"table":{table}{address}}}}}"#,
++            ));
++        }
 +        Some(match (start_n, end_n) {
 +            (Some(from), Some(to)) => format!(
 +                r#"{{"selected":true,"collapsed":{collapsed_json},"text":{quote},"start":{{"paragraph":{from},"offset":{start_at}}},"end":{{"paragraph":{to},"offset":{end_at}}}}}"#,
@@ -354,7 +985,7 @@ diff -ruN a/crates/ibis-office-docx/src/editing.rs b/crates/ibis-office-docx/src
 +            ),
 +        })
      }
- 
+
      /// `pos` is inside the selected text (a right click there keeps the selection; one outside it moves the caret).
 diff -ruN a/crates/ibis-office-docx/src/lib.rs b/crates/ibis-office-docx/src/lib.rs
 --- a/crates/ibis-office-docx/src/lib.rs	2026-12-04 17:25:39
@@ -362,7 +993,7 @@ diff -ruN a/crates/ibis-office-docx/src/lib.rs b/crates/ibis-office-docx/src/lib
 @@ -1540,6 +1540,10 @@
          editor.doc_selected_text_range(ignore_disabled_input, window, cx)
      }
- 
+
 +    fn host_text_selection(editor: &SlideEditor) -> Option<String> {
 +        editor.host_selection_json()
 +    }
@@ -375,7 +1006,7 @@ diff -ruN a/crates/ibis-office-shell/Cargo.toml b/crates/ibis-office-shell/Cargo
 +++ b/crates/ibis-office-shell/Cargo.toml	2026-12-04 17:25:48
 @@ -66,6 +66,8 @@
  gpui-ios = { path = "../gpui-ios" }
- 
+
  [target.'cfg(target_family = "wasm")'.dependencies]
 +ibis-doc-service.workspace = true
 +serde_json = "1"
@@ -402,7 +1033,7 @@ diff -ruN a/crates/ibis-office-shell/src/app.rs b/crates/ibis-office-shell/src/a
          let alive=cx.windows();
 diff -ruN a/crates/ibis-office-shell/src/editor.rs b/crates/ibis-office-shell/src/editor.rs
 --- a/crates/ibis-office-shell/src/editor.rs	2026-12-04 17:25:38
-+++ b/crates/ibis-office-shell/src/editor.rs	2026-12-04 17:26:28
++++ b/crates/ibis-office-shell/src/editor.rs	2026-12-05 07:29:43
 @@ -424,6 +424,8 @@
      pub(crate) picture_watch: Option<Task<()>>,
      /// Name of the open file; `None` for a new presentation.
@@ -412,7 +1043,16 @@ diff -ruN a/crates/ibis-office-shell/src/editor.rs b/crates/ibis-office-shell/sr
      /// Progress or error of the last file operation, for the status bar.
      pub status: Option<SharedString>,
      /// What a save left out, to say once the save is done (an old .xls leaves things out).
-@@ -850,6 +852,7 @@
+@@ -479,6 +481,8 @@
+     pub(crate) closed: u32,
+     #[cfg(target_family = "wasm")]
+     web_open_generation: u64,
++    #[cfg(target_family = "wasm")]
++    copilot_cell_snapshot: Option<(String, Presentation)>,
+     /// An empty document stands in for the file being read (`begin_loading`).
+     pub loading: bool,
+     /// What only the open document's format has (see `shell/format.rs`).
+@@ -850,6 +854,7 @@
              html_rasters: Default::default(),
              picture_watch: None,
              file_name: None,
@@ -420,10 +1060,45 @@ diff -ruN a/crates/ibis-office-shell/src/editor.rs b/crates/ibis-office-shell/sr
              status: None,
              save_note: None,
              chart_ranges: None,
-@@ -1152,6 +1155,98 @@
+@@ -878,6 +883,8 @@
+             closed: 0,
+             #[cfg(target_family = "wasm")]
+             web_open_generation: 0,
++            #[cfg(target_family = "wasm")]
++            copilot_cell_snapshot: None,
+             loading: false,
+             format,
+             format_prefs: crate::format::drivers().iter().map(|(_, driver)| driver.new_prefs()).collect(),
+@@ -1152,8 +1159,183 @@
          }
      }
- 
+
++
++    /// The selected shapes on the slide being shown. The bytes stay in the page.
++    fn slide_selection_json(&self) -> String {
++        let number = self.presentation().slides.iter().position(|slide| slide.id == self.current_slide).map(|index| index + 1);
++        let shapes: Vec<serde_json::Value> = self.selected_shapes().into_iter().map(|shape| {
++            let kind = match &shape.kind {
++                ibis_doc_model::ShapeKind::TextBox(_) => "text_box",
++                ibis_doc_model::ShapeKind::Auto(_) => "shape",
++                ibis_doc_model::ShapeKind::Picture(_) => "picture",
++                ibis_doc_model::ShapeKind::Line(_) => "line",
++                ibis_doc_model::ShapeKind::Table(_) => "table",
++                ibis_doc_model::ShapeKind::Chart(_) => "chart",
++                _ => "other",
++            };
++            let text = shape.text_body().map(|body| {
++                body.paragraphs
++                    .iter()
++                    .map(|paragraph| paragraph.runs.iter().map(|run| run.text.as_str()).collect::<String>())
++                    .collect::<Vec<_>>()
++                    .join("\n")
++            });
++            serde_json::json!({ "shape_id": shape.id.0, "kind": kind, "text": text })
++        }).collect();
++        serde_json::json!({ "selected": !shapes.is_empty(), "slide": number, "shapes": shapes }).to_string()
++    }
++
 +    /// One tool from the document catalog, against the document this window has open.
 +    /// The bytes never leave the page. A change becomes the one undo step of this window
 +    /// (earlier undo steps of the window are replaced by that step).
@@ -437,14 +1112,24 @@ diff -ruN a/crates/ibis-office-shell/src/editor.rs b/crates/ibis-office-shell/sr
 +            "docx_insert_paragraph",
 +            "docx_write_draft",
 +            "docx_get_selection",
++            "docx_list_tables",
++            "docx_get_table",
++            "docx_set_table_cell",
 +            "docx_insert_picture",
 +            "pptx_insert_picture",
 +            "xlsx_list_sheets",
++            "xlsx_get_selection",
 +            "xlsx_get_cells",
 +            "xlsx_set_cells",
 +            "pptx_list_slides",
 +            "pptx_get_slide",
++            "pptx_get_selection",
++            "pptx_get_table",
++            "pptx_insert_table",
++            "pptx_set_table_cells",
 +            "pptx_set_shape_text",
++            "pptx_insert_shape",
++            "pptx_set_run_format",
 +        ];
 +        let fail = |code: &str, message: &str| {
 +            let quote = |text: &str| serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string());
@@ -453,14 +1138,39 @@ diff -ruN a/crates/ibis-office-shell/src/editor.rs b/crates/ibis-office-shell/sr
 +        if !ALLOWED.contains(&name) {
 +            return fail("unsupported_operation", "this tool is not available in the page");
 +        }
-+        if name == "docx_get_selection" {
-+            return with_format!(self, host_text_selection(self)).unwrap_or_else(|| "{\"selected\":false}".to_string());
++        if name == "pptx_get_selection" {
++            return self.slide_selection_json();
 +        }
 +        let mut args: serde_json::Value = match serde_json::from_str::<serde_json::Value>(args_json) {
 +            Ok(value) if value.is_object() => value,
 +            Ok(_) => return fail("invalid_argument", "arguments are not an object"),
 +            Err(err) => return fail("invalid_argument", &err.to_string()),
 +        };
++        if matches!(name, "docx_get_selection" | "xlsx_get_selection") {
++            if let Some(token) = args.get("edit_context").and_then(serde_json::Value::as_str)
++                && !token.is_empty() && token.len() <= 64 && self.has_document && !self.loading
++            {
++                self.commit_pending_edit(window, cx);
++                self.copilot_cell_snapshot = Some((token.to_string(), self.presentation().clone()));
++            }
++            if name == "docx_get_selection" {
++                return with_format!(self, host_text_selection(self)).unwrap_or_else(|| "{\"selected\":false}".to_string());
++            }
++            return with_format!(self, host_sheet_selection(self)).map_or_else(
++                || "{\"selected\":false}".to_string(),
++                |(sheet, range, multiple)| serde_json::json!({ "selected": true, "sheet": sheet, "range": range, "multiple": multiple }).to_string(),
++            );
++        }
++        let token = args.as_object_mut().and_then(|map| map.remove("edit_context"));
++        if matches!(name, "docx_set_table_cell" | "xlsx_set_cells") {
++            self.commit_pending_edit(window, cx);
++            let current = self.copilot_cell_snapshot.take();
++            if !self.has_document || self.loading || !current.as_ref().is_some_and(|(key, model)| {
++                token.as_ref().and_then(serde_json::Value::as_str) == Some(key.as_str()) && model == self.presentation()
++            }) {
++                return fail("stale_cell_edit", "the document changed since the edit was proposed");
++            }
++        }
 +        if let Some(map) = args.as_object_mut() {
 +            map.remove("document_id");
 +            map.remove("expected_revision");
@@ -470,11 +1180,22 @@ diff -ruN a/crates/ibis-office-shell/src/editor.rs b/crates/ibis-office-shell/sr
 +            Ok(bytes) => bytes,
 +            Err(message) => return fail("not_ready", &message),
 +        };
-+        let mut service = ibis_doc_service::Service::new(&[], false, ibis_doc_service::Limits::default());
++        let mut service = ibis_doc_service::Service::new(&[], self.is_read_only(), ibis_doc_service::Limits::default());
 +        let id = match service.open_bytes(&file_name, bytes) {
 +            Ok(id) => id,
 +            Err(err) => return serde_json::json!({ "error": err.to_json() }).to_string(),
 +        };
++        // The serialized package can renumber shapes. Keep the editor's model
++        // and its matching source together for slide tools.
++        let live_slides = name.starts_with("pptx_");
++        if live_slides {
++            let Some(source) = self.source.as_deref() else {
++                return fail("not_ready", "the slide deck has no source");
++            };
++            if let Err(err) = service.use_live_slides(&id, self.presentation_for_save().into_owned(), source) {
++                return serde_json::json!({ "error": err.to_json() }).to_string();
++            }
++        }
 +        if let Some(map) = args.as_object_mut() {
 +            map.insert("document_id".to_string(), serde_json::Value::String(id.clone()));
 +        }
@@ -499,7 +1220,16 @@ diff -ruN a/crates/ibis-office-shell/src/editor.rs b/crates/ibis-office-shell/sr
 +            let shown = self.document.presentation().clone();
 +            self.resources = Resources::new(&shown, cx);
 +            self.fix_selection();
-+            self.set_loaded_source(std::sync::Arc::new(opened.source));
++            if !live_slides {
++                self.set_loaded_source(std::sync::Arc::new(opened.source));
++            }
++            if name == "pptx_insert_table" {
++                if let Some(shape) = result.get("shape").and_then(serde_json::Value::as_u64).map(ibis_doc_model::ShapeId) {
++                    if self.slide().shape(shape).is_some() {
++                        self.set_selection(vec![shape]);
++                    }
++                }
++            }
 +            crate::web::request_subset_blocks_for(self.used_fonts(), self.used_text(), cx);
 +            with_format!(self, document_loaded(self));
 +            // The status bar and the pages read the laid-out flow, not the model we just swapped in.
@@ -518,8 +1248,12 @@ diff -ruN a/crates/ibis-office-shell/src/editor.rs b/crates/ibis-office-shell/sr
 +
      /// Replace the open presentation, dropping undo history and selection.
      pub fn load(&mut self, mut presentation: Presentation, name: SharedString, window: &mut Window, cx: &mut Context<Self>) {
++        #[cfg(target_family = "wasm")]
++        { self.copilot_cell_snapshot = None; }
          self.keyboard_closed = false; // the ⌄ of another file is forgotten (K0091)
-@@ -1233,6 +1328,8 @@
+
+         self.jtd_gallery_generation = self.jtd_gallery_generation.wrapping_add(1);
+@@ -1233,6 +1415,8 @@
          // new (`docx::State`).
          window.set_window_title(&format!("{name} - ibisOffice"));
          self.file_name = Some(name);
@@ -528,7 +1262,50 @@ diff -ruN a/crates/ibis-office-shell/src/editor.rs b/crates/ibis-office-shell/sr
          self.has_document = true;
          crate::app::track_start_window(cx.entity_id(),None,false,cx);
          self.loading = false;
-@@ -4555,6 +4652,7 @@
+@@ -1389,7 +1573,12 @@
+                 this.update_in(cx, |this, window, cx| {
+                     if this.closed != closed || this.web_open_generation != generation { return; }
+                     match result {
+-                        Ok((presentation, gallery)) => this.load_jtd(presentation, name, data, gallery, window, cx),
++                        Ok((presentation, gallery)) => {
++                            this.load_jtd(presentation, name, data, gallery, window, cx);
++                            if !initial && crate::embed::show_download() {
++                                crate::embed::tell_parent("document-changed", "");
++                            }
++                        }
+                         Err(err) => this.fail_loading(crate::i18n::format("file.open-failed", &[("name", &name), ("error", &err)]), cx),
+                     }
+                 }).ok();
+@@ -1404,6 +1593,8 @@
+                     // A file of local storage is not the host's: the host lets go of the one before.
+                     if crate::host::is_connected() {
+                         this.host_document_changed(crate::host::DocumentSource::Local);
++                    } else if !initial && crate::embed::show_download() {
++                        crate::embed::tell_parent("document-changed", "");
+                     }
+                 }
+                 Err(err) => this.fail_loading(crate::i18n::format("file.open-failed", &[("name", &name), ("error", &err)]), cx),
+@@ -1793,6 +1984,8 @@
+     }
+
+     pub fn force_close_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
++        #[cfg(target_arch = "wasm32")]
++        let notify_host = self.has_document && crate::embed::show_download();
+         if self.side_by_side {
+             if let Some((_, peer_entity)) = self.side_by_side_peer.take() {
+                 let _ = peer_entity.update(cx, |peer, cx| {
+@@ -1829,6 +2022,10 @@
+         self.file_id = 0;
+         self.window_number = None;
+         window.set_window_title(&crate::start_view::start_title());
++        #[cfg(target_arch = "wasm32")]
++        if notify_host {
++            crate::embed::tell_parent("document-changed", "");
++        }
+         // The file just closed is first, as other windows may have opened
+         // files since this one's list was read.
+         #[cfg(not(target_family = "wasm"))]
+@@ -4555,6 +4752,7 @@
                  resources: _,
                  picture_watch: _,
                  file_name: _,
@@ -536,10 +1313,33 @@ diff -ruN a/crates/ibis-office-shell/src/editor.rs b/crates/ibis-office-shell/sr
                  status: _,
                  save_note: _,
                  chart_ranges: _,
+@@ -4583,6 +4781,8 @@
+                 closed: _,
+                 #[cfg(target_family = "wasm")]
+                 web_open_generation: _,
++                #[cfg(target_family = "wasm")]
++                copilot_cell_snapshot: _,
+                 loading: _,
+                 format,
+                 format_prefs: _,
 diff -ruN a/crates/ibis-office-shell/src/embed.rs b/crates/ibis-office-shell/src/embed.rs
 --- a/crates/ibis-office-shell/src/embed.rs	2026-12-04 17:25:38
-+++ b/crates/ibis-office-shell/src/embed.rs	2026-12-04 17:25:48
-@@ -174,20 +174,264 @@
++++ b/crates/ibis-office-shell/src/embed.rs	2026-12-05 06:01:05
+@@ -126,7 +126,13 @@
+     fn download_html_js(name: &str, bytes: Vec<u8>);
+ }
+
++/// Tell the embedding page `kind` (`new` when ファイル > 新規作成 replaces this document). `name` is the new file's extension.
+ #[cfg(target_arch = "wasm32")]
++pub(crate) fn tell_parent(kind: &str, name: &str) {
++    embed_action_js(kind, name, None);
++}
++
++#[cfg(target_arch = "wasm32")]
+ impl SlideEditor {
+     /// The close button: the embedding page is told to close the preview.
+     pub(crate) fn embed_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+@@ -174,20 +180,264 @@
              embed_action_js("download", self.file_name.as_deref().unwrap_or(""), Some(bytes.to_vec()));
              return;
          }
@@ -620,7 +1420,7 @@ diff -ruN a/crates/ibis-office-shell/src/embed.rs b/crates/ibis-office-shell/src
 +        false
 +    }
  }
- 
+
 +
 +/// A new file's name, before anyone has named it. Saving one asks for a name.
 +pub(crate) fn is_initial_office_name(name: &str) -> bool {
@@ -806,8 +1606,8 @@ diff -ruN a/crates/ibis-office-shell/src/embed.rs b/crates/ibis-office-shell/src
  #[cfg(test)]
  mod tests {
      use super::*;
-@@ -220,5 +464,39 @@
- 
+@@ -220,5 +470,39 @@
+
          // Reset defaults
          set_embed_options(false, false, false, true, true);
 +    }
@@ -846,36 +1646,80 @@ diff -ruN a/crates/ibis-office-shell/src/embed.rs b/crates/ibis-office-shell/src
 +        assert!(named.chars().count() <= "あ".repeat(40).chars().count() + ".xlsx".chars().count());
      }
  }
+diff -ruN a/crates/ibis-office-shell/src/file_actions.rs b/crates/ibis-office-shell/src/file_actions.rs
+--- a/crates/ibis-office-shell/src/file_actions.rs	2026-12-05 06:01:05
++++ b/crates/ibis-office-shell/src/file_actions.rs	2026-12-05 06:01:09
+@@ -33,9 +33,14 @@
+         }
+         let name: SharedString = next_new_file_name(kind);
+         // The Web version has one editor per page: the new file is another tab (K0016).
++        // An embedding page keeps this editor: another tab would not be that page.
+         #[cfg(target_family = "wasm")]
+         if self.has_document {
+-            crate::web::open_in_new_tab(crate::web::new_query(kind));
++            if crate::embed::show_download() {
++                self.host_after_unsaved_check(crate::host_editor::HostAfter::New(kind), window, cx);
++            } else {
++                crate::web::open_in_new_tab(crate::web::new_query(kind));
++            }
+             return;
+         }
+         if self.has_document {
+@@ -52,6 +57,16 @@
+             Ok(opened) => {
+                 self.show_new(opened, next_new_file_name(kind), window, cx);
+                 self.host_document_changed(crate::host::DocumentSource::New);
++                #[cfg(target_arch = "wasm32")]
++                if crate::embed::show_download() {
++                    let ext = match kind {
++                        ibis_formats::Kind::Workbook => "xlsx",
++                        ibis_formats::Kind::Presentation => "pptx",
++                        ibis_formats::Kind::Pdf => "pdf",
++                        ibis_formats::Kind::Document => "docx",
++                    };
++                    crate::embed::tell_parent("new", ext);
++                }
+             }
+             Err(err) => self.set_status(crate::i18n::format("file.new-failed", &[("error", &err)]), cx),
+         }
 diff -ruN a/crates/ibis-office-shell/src/format.rs b/crates/ibis-office-shell/src/format.rs
 --- a/crates/ibis-office-shell/src/format.rs	2026-12-04 17:25:38
-+++ b/crates/ibis-office-shell/src/format.rs	2026-12-04 17:25:53
-@@ -421,6 +421,11 @@
++++ b/crates/ibis-office-shell/src/format.rs	2026-12-05 07:08:58
+@@ -421,6 +421,15 @@
          None
      }
- 
+
 +    /// The open document's text selection, as JSON, for the embedding page. None: this format has no caret.
 +    fn host_text_selection(_editor: &SlideEditor) -> Option<String> {
++        None
++    }
++
++    fn host_sheet_selection(_editor: &SlideEditor) -> Option<(String, String, bool)> {
 +        None
 +    }
 +
      fn marked_text_range(_editor: &mut SlideEditor, _window: &mut Window, _cx: &mut Context<SlideEditor>) -> Option<Range<usize>> {
          None
      }
-@@ -1402,6 +1407,7 @@
+@@ -1402,6 +1411,8 @@
      fn tap_on_text_field(&self, _editor: &SlideEditor, _point: Point<Pixels>) -> bool;
      fn text_for_range(&self, _editor: &mut SlideEditor, _range: Range<usize>, _adjusted: &mut Option<Range<usize>>, _window: &mut Window, _cx: &mut Context<SlideEditor>) -> Option<String>;
      fn selected_text_range(&self, _editor: &mut SlideEditor, _ignore_disabled_input: bool, _window: &mut Window, _cx: &mut Context<SlideEditor>) -> Option<UTF16Selection>;
 +    fn host_text_selection(&self, _editor: &SlideEditor) -> Option<String>;
++    fn host_sheet_selection(&self, _editor: &SlideEditor) -> Option<(String, String, bool)>;
      fn marked_text_range(&self, _editor: &mut SlideEditor, _window: &mut Window, _cx: &mut Context<SlideEditor>) -> Option<Range<usize>>;
      fn unmark_text(&self, _editor: &mut SlideEditor, _window: &mut Window, _cx: &mut Context<SlideEditor>);
      fn marked_text(&self, _editor: &SlideEditor) -> Option<String>;
-@@ -1698,6 +1704,9 @@
+@@ -1698,6 +1709,12 @@
      }
      fn selected_text_range(&self, _editor: &mut SlideEditor, _ignore_disabled_input: bool, _window: &mut Window, _cx: &mut Context<SlideEditor>) -> Option<UTF16Selection> {
          F::selected_text_range(_editor, _ignore_disabled_input, _window, _cx)
 +    }
 +    fn host_text_selection(&self, editor: &SlideEditor) -> Option<String> {
 +        F::host_text_selection(editor)
++    }
++    fn host_sheet_selection(&self, editor: &SlideEditor) -> Option<(String, String, bool)> {
++        F::host_sheet_selection(editor)
      }
      fn marked_text_range(&self, _editor: &mut SlideEditor, _window: &mut Window, _cx: &mut Context<SlideEditor>) -> Option<Range<usize>> {
          F::marked_text_range(_editor, _window, _cx)
@@ -900,7 +1744,7 @@ diff -ruN a/crates/ibis-office-shell/src/save.rs b/crates/ibis-office-shell/src/
 +            }
          }
      }
- 
+
 @@ -176,9 +182,16 @@
          }
          #[cfg(target_family = "wasm")]
@@ -920,7 +1764,7 @@ diff -ruN a/crates/ibis-office-shell/src/save.rs b/crates/ibis-office-shell/src/
 +            }
          }
      }
- 
+
 @@ -257,9 +270,15 @@
          }
          #[cfg(target_family = "wasm")]
@@ -939,12 +1783,34 @@ diff -ruN a/crates/ibis-office-shell/src/save.rs b/crates/ibis-office-shell/src/
 +            }
          }
      }
- 
+
+diff -ruN a/crates/ibis-office-xlsx/src/lib.rs b/crates/ibis-office-xlsx/src/lib.rs
+--- a/crates/ibis-office-xlsx/src/lib.rs	2026-12-05 07:08:52
++++ b/crates/ibis-office-xlsx/src/lib.rs	2026-12-05 07:09:03
+@@ -716,6 +716,18 @@
+ }
+
+ impl FormatEditor for Workbook {
++    fn host_sheet_selection(editor: &SlideEditor) -> Option<(String, String, bool)> {
++        let ranges = editor.selected_ranges();
++        let range = ranges.first()?;
++        let sheet = editor.slide().name.clone().unwrap_or_else(|| {
++            format!("Sheet{}", editor.presentation().slide_index(editor.current_slide).unwrap_or(0) + 1)
++        });
++        let first = machine_readability::cell_ref(range.first_row, range.first_column);
++        let last = machine_readability::cell_ref(range.last_row, range.last_column);
++        let address = if first == last { first } else { format!("{first}:{last}") };
++        Some((sheet, address, ranges.len() > 1))
++    }
++
+     fn note_open_failed(path: &std::path::Path) {
+         repair::note_open_failed(path);
+     }
 diff -ruN a/scripts/build-web.sh b/scripts/build-web.sh
 --- a/scripts/build-web.sh	2026-12-04 17:25:39
 +++ b/scripts/build-web.sh	2026-12-04 17:25:48
 @@ -27,8 +27,10 @@
- 
+
  # The browser version runs in a host's page under a strict Content-Security-Policy and shares its origin: no coupling to a host, no HTML built
  # from a string, no eval (scripts/check-web-sources.py; a line with a reason carries `host-lint-allow: <reason>`).
 -python3 scripts/check-web-sources.py --self-test
@@ -953,7 +1819,7 @@ diff -ruN a/scripts/build-web.sh b/scripts/build-web.sh
 +  python3 scripts/check-web-sources.py --self-test
 +  python3 scripts/check-web-sources.py
 +fi
- 
+
  PROFILE=debug
  FLAGS=()
 @@ -69,10 +71,14 @@
@@ -964,18 +1830,18 @@ diff -ruN a/scripts/build-web.sh b/scripts/build-web.sh
 +if [[ -x scripts/test-web.sh ]]; then
 +  scripts/test-web.sh
 +fi
- 
+
  # The same checks on what was built (wasm-bindgen's JavaScript shows what the Rust calls: a `new Function` there would need `unsafe-eval`).
 -python3 scripts/check-web-sources.py --dist
 +if [[ -f scripts/check-web-sources.py ]]; then
 +  python3 scripts/check-web-sources.py --dist
 +fi
- 
+
  # Icons are fetched on demand from /assets/icons/*.svg.
  ASSETS_DIR=$(cargo metadata --format-version 1 | python3 -c '
 diff -ruN a/www/main.ts b/www/main.ts
 --- a/www/main.ts	2026-12-04 17:25:39
-+++ b/www/main.ts	2026-12-04 17:26:27
++++ b/www/main.ts	2026-12-05 07:29:46
 @@ -13,6 +13,7 @@
    host_snapshot,
    host_snapshot_name,
@@ -993,7 +1859,7 @@ diff -ruN a/www/main.ts b/www/main.ts
    (options.eventTarget ?? window).dispatchEvent(new CustomEvent(`ibisoffice:${kind}`, { detail }));
    // host-lint-allow: the existing embedding protocol (web-embedding.md), sent only to the origin the page was told (`?origin=`); a page started for a host does not get here
    if (window.parent !== window) {
-@@ -179,7 +180,7 @@
+@@ -179,11 +180,11 @@
        return;
      }
      // The parent gets its own copy of the bytes (transferred), so the event's listeners keep theirs.
@@ -1002,19 +1868,24 @@ diff -ruN a/www/main.ts b/www/main.ts
        const copy = bytes.slice().buffer;
        window.parent.postMessage({ source: 'ibisoffice', type: kind, name, bytes: copy }, origin, [copy]); // host-lint-allow: the existing embedding protocol, to the named origin
      } else {
+-      window.parent.postMessage({ source: 'ibisoffice', type: kind }, origin); // host-lint-allow: the existing embedding protocol, to the named origin
++      window.parent.postMessage({ source: 'ibisoffice', type: kind, name }, origin); // host-lint-allow: the existing embedding protocol, to the named origin
+     }
+   }
+ }
 @@ -637,6 +638,8 @@
      return chunked;
    }
    const url = new URL('./pkg/ibis_office_app_bg.wasm', import.meta.url);
 +  // A new query fetches the editor again. The file name does not change between images, and the browser keeps a wasm URL for a day.
-+  url.searchParams.set('v', '0.8.10-4');
++  url.searchParams.set('v', '0.8.10-13');
    const [response, size] = await Promise.all([fetch(url), wasmSize()]);
    if (!response.ok) {
      throw new Error(`${url.pathname}: HTTP ${response.status}`);
 @@ -780,6 +783,30 @@
    };
  }
- 
+
 +
 +/** A tool call from the embedding page, run on the document this page has open. */
 +function listenForOfficeTools(): void {
