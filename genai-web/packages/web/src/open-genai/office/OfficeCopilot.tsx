@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { Button } from '@/components/ui/dads/Button';
 import { Switch } from '@/components/ui/Switch';
 import { DiagramIcon } from '@/components/ui/icons/DiagramIcon';
@@ -21,6 +21,12 @@ type OfficeSelection = {
   place?: string;
   start?: { paragraph: number; offset: number };
   end?: { paragraph: number; offset: number };
+  slide?: number;
+  shapes?: { shape_id: number; kind: string; text?: string }[];
+  word_table?: { table: number; row?: number; column?: number };
+  sheet?: string;
+  range?: string;
+  multiple?: boolean;
 };
 
 type ChatMessage = {
@@ -32,7 +38,14 @@ type ChatMessage = {
 
 type CopilotReply =
   | { kind: 'message'; text: string }
-  | { kind: 'tool'; name: string; arguments: Record<string, unknown> };
+  | { kind: 'tool'; name: string; arguments: Record<string, unknown> }
+  | { kind: 'cell_edit'; text: string; name: 'docx_set_table_cell' | 'xlsx_set_cells'; arguments: Record<string, unknown> };
+
+type PendingCellEdit = {
+  edit: Extract<CopilotReply, { kind: 'cell_edit' }>;
+  frame: HTMLIFrameElement;
+  token: string;
+};
 
 const MAX_ROUNDS = 12;
 const MAX_TOOL_CHARS = 12000;
@@ -40,6 +53,9 @@ const MAX_TOOL_CHARS = 12000;
 const WORKING: Record<string, string> = {
   docx_get_text: '文書を読んでいます',
   docx_find_text: '文書を検索しています',
+  docx_list_tables: 'Word の表を確認しています',
+  docx_get_table: 'Word の表を読んでいます',
+  docx_set_table_cell: 'Word のセルを書き換えています',
   docx_replace_text: '文章を書き換えています',
   docx_insert_text: '文書に書いています',
   docx_insert_paragraph: '段落を足しています',
@@ -49,12 +65,20 @@ const WORKING: Record<string, string> = {
   xlsx_set_cells: 'セルを書き換えています',
   pptx_list_slides: 'スライドを確認しています',
   pptx_get_slide: 'スライドを読んでいます',
+  pptx_get_table: 'スライドの表を読んでいます',
+  pptx_insert_table: 'スライドに表を入れています',
+  pptx_set_table_cells: 'スライドの表を書き換えています',
   pptx_set_shape_text: 'スライドの文字を書き換えています',
+  pptx_insert_shape: '図形を置いています',
+  pptx_set_run_format: '文字の大きさを変えています',
 };
 
 const DONE: Record<string, string> = {
   docx_get_text: '文書を読みました',
   docx_find_text: '文書を検索しました',
+  docx_list_tables: 'Word の表を確認しました',
+  docx_get_table: 'Word の表を読みました',
+  docx_set_table_cell: 'Word のセルを書き換えました',
   docx_replace_text: '文章を書き換えました',
   docx_insert_text: '文書に書きました',
   docx_insert_paragraph: '段落を足しました',
@@ -64,7 +88,12 @@ const DONE: Record<string, string> = {
   xlsx_set_cells: 'セルを書き換えました',
   pptx_list_slides: 'スライドを確認しました',
   pptx_get_slide: 'スライドを読みました',
+  pptx_get_table: 'スライドの表を読みました',
+  pptx_insert_table: 'スライドに表を入れました',
+  pptx_set_table_cells: 'スライドの表を書き換えました',
   pptx_set_shape_text: 'スライドの文字を書き換えました',
+  pptx_insert_shape: '図形を置きました',
+  pptx_set_run_format: '文字の大きさを変えました',
 };
 
 const statusOf = (name: string | undefined, table: Record<string, string>) =>
@@ -75,8 +104,11 @@ const EDIT_TOOLS = new Set([
   'docx_insert_text',
   'docx_insert_paragraph',
   'docx_write_draft',
-  'xlsx_set_cells',
   'pptx_set_shape_text',
+  'pptx_insert_shape',
+  'pptx_set_run_format',
+  'pptx_insert_table',
+  'pptx_set_table_cells',
 ]);
 
 const FAILURE: Record<string, string> = {
@@ -86,6 +118,16 @@ const FAILURE: Record<string, string> = {
   invalid_argument: '指示の形が合わなかったので、文書は変えていません。',
   out_of_range: '指定した位置が文書の範囲外だったので、文書は変えていません。',
   edit_rejected: '文書側がその編集を拒んだので、変えていません。',
+  no_such_shape: '指定した図形がスライドに無かったので、変えていません。',
+  no_such_sheet: '指定した名前のシートが見つかりませんでした。',
+  save_failed: '書き込んだ内容を開き直せなかったので、変えていません。',
+  read_only: '読み取り専用で開いているため、文書は変えていません。',
+  table_too_large: '表は40行・20列・400セルまでです。表を分けてから入れてください。',
+  table_does_not_fit: '表がスライドに収まりませんでした。表を分けるか、文字を小さくしてください。',
+  not_a_table: 'スライドで対象の表を選んでから、もう一度送ってください。',
+  merged_table_cell: '結合範囲の左上以外のセルが含まれるため、変更していません。',
+  unsupported_word_table_cell: '複数の段落や画像などを含むセルは、チャットでは書き換えられません。',
+  stale_cell_edit: '案を作ったときから文書が変わったため、反映しませんでした。もう一度指示を送ってください。',
 };
 
 const toolErrorCode = (result: string) => {
@@ -98,6 +140,18 @@ const toolErrorCode = (result: string) => {
 };
 
 const toolFailureText = (code: string) => FAILURE[code] || '文書は変えていません。';
+
+const ASKING = /この内容を文書(?:[（(][^）)\n]{0,20}[）)])?に入れますか[。?？]?/;
+const CELL_QUESTION = 'この変更を反映しますか。';
+
+const isAsking = (items: ChatMessage[]) => {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const message = items[index];
+    if (message.role === 'tool' || (message.role === 'assistant' && isToolJson(message.content))) continue;
+    return message.role === 'assistant' && !message.content.endsWith(CELL_QUESTION) && ASKING.test(message.content);
+  }
+  return false;
+};
 
 const errorText = (error: unknown) => {
   if (error instanceof ApiError && error.data && typeof error.data === 'object') {
@@ -131,15 +185,38 @@ const callTool = (iframe: HTMLIFrameElement | null, name: string, args: Record<s
     target.postMessage({ source: 'open-genai', type: 'tool', id, name, arguments: args }, window.location.origin);
   });
 
-const readSelection = async (iframe: HTMLIFrameElement | null): Promise<OfficeSelection | undefined> => {
+const readSelection = async (
+  iframe: HTMLIFrameElement | null,
+  appId: OfficeAppId,
+  token?: string,
+): Promise<OfficeSelection | undefined> => {
+  if (!iframe) return undefined;
   try {
-    const raw = await callTool(iframe, 'docx_get_selection', {});
+    const name = appId === 'office-word' ? 'docx_get_selection' : appId === 'office-excel' ? 'xlsx_get_selection' : 'pptx_get_selection';
+    const raw = await callTool(iframe, name, token ? { edit_context: token } : {});
     const parsed = JSON.parse(raw) as OfficeSelection;
-    if (!parsed || parsed.selected !== true) return undefined;
-    return parsed;
+    if (!parsed) return undefined;
+    if (appId === 'office-powerpoint') {
+      return typeof parsed.slide === 'number' && parsed.slide >= 1 && Array.isArray(parsed.shapes) ? parsed : undefined;
+    }
+    return parsed.selected === true ? parsed : undefined;
   } catch {
     return undefined;
   }
+};
+
+const selectionLabel = (selection?: OfficeSelection) => {
+  if (selection?.word_table) {
+    const { table, row, column } = selection.word_table;
+    const label = `${table + 1} 番目の表`;
+    return row !== undefined && column !== undefined ? `${label}、${row + 1} 行目・左から ${column + 1} 個目のセル` : label;
+  }
+  if (selection?.sheet) {
+    return `${selection.sheet} の ${selection.multiple ? '離れた複数の範囲' : selection.range}`;
+  }
+  return selection?.text ||
+    selection?.shapes?.map((shape) => shape.text || (shape.kind === 'table' ? '表' : shape.kind)).join('、') ||
+    '';
 };
 
 const isToolJson = (content: string) => {
@@ -174,9 +251,11 @@ function ChatIcon(props: { className?: string }) {
 export const OfficeCopilot = ({
   appId,
   iframeRef,
+  documentRevision = 0,
 }: {
   appId: OfficeAppId;
   iframeRef: RefObject<HTMLIFrameElement | null>;
+  documentRevision?: number;
 }) => {
   const [pane, setPane] = useState<Pane | null>('chat');
   const [webSearchOn, setWebSearchOn] = useState(false);
@@ -186,22 +265,78 @@ export const OfficeCopilot = ({
   const [draft, setDraft] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [working, setWorking] = useState<string | null>(null);
+  const [pendingCellEdit, setPendingCellEdit] = useState<PendingCellEdit | null>(null);
   const busy = useRef(false);
+  const chatGeneration = useRef(0);
   const ime = useRef(false);
   const listRef = useRef<HTMLDivElement>(null);
+
+  const clearChat = useCallback(() => {
+    chatGeneration.current += 1;
+    busy.current = false;
+    setDraft('');
+    setMessages([]);
+    setPendingCellEdit(null);
+    setWorking(null);
+  }, []);
+
+  useLayoutEffect(() => {
+    clearChat();
+    return () => { chatGeneration.current += 1; };
+  }, [clearChat, documentRevision]);
 
   const scrollDown = () => {
     const list = listRef.current;
     if (list) list.scrollTop = list.scrollHeight;
   };
 
-  const send = async () => {
-    const text = draft.trim();
-    if (!text || busy.current) return;
+  const send = async (override?: string) => {
+    const text = (override ?? draft).trim();
+    const frame = iframeRef.current;
+    if (!text || !frame || busy.current) return;
+    const generation = chatGeneration.current;
+    // 同じ iframe で文書が変わっても、前の会話の応答や編集は引き継がない。
+    const isCurrent = () => generation === chatGeneration.current && iframeRef.current === frame;
     busy.current = true;
-    setDraft('');
+    if (override === undefined) setDraft('');
+    const pending = pendingCellEdit;
+    setPendingCellEdit(null);
+    const choice = text.replace(/[。！!]+$/, '');
+    if (pending && (choice === 'はい' || choice === 'いいえ')) {
+      const history: ChatMessage[] = [...messages, { role: 'user', content: text }];
+      setMessages(history);
+      setWorking(statusOf(pending.edit.name, WORKING));
+      try {
+        if (choice === 'いいえ') {
+          history.push({ role: 'assistant', content: '文書への反映を取り消しました。' });
+        } else if (frame !== pending.frame) {
+          history.push({ role: 'assistant', content: FAILURE.stale_cell_edit });
+        } else {
+          const { name, arguments: args } = pending.edit;
+          const result = await callTool(frame, name, { ...args, edit_context: pending.token });
+          if (!isCurrent()) return;
+          const failure = toolErrorCode(result);
+          history.push(failure
+            ? { role: 'assistant', content: toolFailureText(failure) }
+            : { role: 'tool', name, content: result });
+        }
+      } catch {
+        history.push({ role: 'assistant', content: 'エディターの応答を確認できませんでした。文書の内容を確認してください。' });
+      } finally {
+        if (isCurrent()) {
+          setMessages([...history]);
+          setWorking(null);
+          busy.current = false;
+          window.setTimeout(scrollDown, 0);
+        }
+      }
+      return;
+    }
+
     setWorking('選択を確認しています');
-    const selection = appId === 'office-word' ? await readSelection(iframeRef.current) : undefined;
+    const token = appId !== 'office-powerpoint' ? crypto.randomUUID() : undefined;
+    const selection = await readSelection(frame, appId, token);
+    if (!isCurrent()) return;
     const history: ChatMessage[] = [...messages, { role: 'user', content: text, ...(selection ? { selection } : {}) }];
     setMessages(history);
     let context = '';
@@ -209,6 +344,7 @@ export const OfficeCopilot = ({
       if (knowledgePicks.length > 0) {
         setWorking('ナレッジを検索しています');
         const found = await searchKnowledge(text, knowledgePicks);
+        if (!isCurrent()) return;
         context = formatKnowledgeContext(found.passages ?? []);
       }
       if (webSearchEnabled && webSearchOn) {
@@ -218,10 +354,12 @@ export const OfficeCopilot = ({
           .slice(-6)
           .map((item) => ({ role: item.role, content: item.content }));
         const found = await searchWeb(text, prior);
+        if (!isCurrent()) return;
         const web = formatWebSearchContext(found.passages ?? []);
         context = context ? `${context}\n\n${web}` : web;
       }
     } catch {
+      if (!isCurrent()) return;
       history.push({ role: 'assistant', content: '参照を集められませんでした。もう一度送ってください。' });
       setMessages([...history]);
       setWorking(null);
@@ -232,7 +370,19 @@ export const OfficeCopilot = ({
     try {
       for (let round = 0; round < MAX_ROUNDS; round += 1) {
         const res = await teamApi.post<CopilotReply>('office/copilot', { app: appId, messages: history, context });
+        if (!isCurrent()) return;
         const reply = res.data;
+        if (reply.kind === 'cell_edit') {
+          if (token) {
+            setPendingCellEdit({ edit: reply, frame, token });
+            history.push({ role: 'assistant', content: reply.text });
+          } else {
+            history.push({ role: 'assistant', content: FAILURE.stale_cell_edit });
+          }
+          setMessages([...history]);
+          setWorking(null);
+          return;
+        }
         if (reply.kind === 'message') {
           history.push({ role: 'assistant', content: reply.text });
           setMessages([...history]);
@@ -249,8 +399,10 @@ export const OfficeCopilot = ({
         setMessages([...history]);
         let result: string;
         try {
-          result = await callTool(iframeRef.current, reply.name, reply.arguments);
+          result = await callTool(frame, reply.name, reply.arguments);
+          if (!isCurrent()) return;
         } catch {
+          if (!isCurrent()) return;
           history.push({
             role: 'assistant',
             content: 'エディターが応答しませんでした。文書が開いてからもう一度送ってください。',
@@ -288,12 +440,15 @@ export const OfficeCopilot = ({
       setMessages([...history]);
       setWorking(null);
     } catch (error) {
+      if (!isCurrent()) return;
       history.push({ role: 'assistant', content: errorText(error) });
       setMessages([...history]);
       setWorking(null);
     } finally {
-      busy.current = false;
-      window.setTimeout(scrollDown, 0);
+      if (isCurrent()) {
+        busy.current = false;
+        window.setTimeout(scrollDown, 0);
+      }
     }
   };
 
@@ -315,9 +470,16 @@ export const OfficeCopilot = ({
         <section className='absolute inset-y-0 right-12 z-20 flex w-[360px] min-w-0 max-w-[calc(100%-3rem)] flex-col overflow-hidden border-l border-solid-gray-420 bg-white shadow-2 min-[1080px]:static min-[1080px]:right-auto min-[1080px]:shadow-none'>
       <div className='flex items-center justify-between gap-3 border-b border-solid-gray-420 px-4 py-3'>
         <p className='text-std-16B-170 text-solid-gray-900'>{RAIL.find((item) => item.id === pane)?.label}</p>
-        <Button type='button' variant='text' size='sm' onClick={() => setPane(null)}>
-          閉じる
-        </Button>
+        <div className='flex items-center gap-2'>
+          {pane === 'chat' && (messages.length > 0 || draft) ? (
+            <Button type='button' variant='text' size='sm' disabled={working !== null} onClick={clearChat}>
+              履歴をクリア
+            </Button>
+          ) : null}
+          <Button type='button' variant='text' size='sm' onClick={() => setPane(null)}>
+            閉じる
+          </Button>
+        </div>
       </div>
       {pane === 'chat' ? (
       <>
@@ -326,7 +488,7 @@ export const OfficeCopilot = ({
           <div className='rounded-12 border border-solid-gray-420 bg-white px-4 py-4'>
             <p className='text-std-16B-170 text-solid-gray-900'>開いている文書への指示</p>
             <p className='mt-2 text-std-16N-170 text-solid-gray-700'>
-              案を出します。入れると答えたときだけ、文書が変わります。選んだ文字があれば、その範囲の話になります。
+              案を出します。承認したときだけ反映します。文書や表計算で選んだ箇所をチャットで指定できます。
             </p>
           </div>
         ) : null}
@@ -341,7 +503,7 @@ export const OfficeCopilot = ({
             );
           }
           const mine = message.role === 'user';
-          const picked = mine && message.selection?.text ? message.selection.text : '';
+          const picked = mine ? selectionLabel(message.selection) : '';
           return (
             <div key={index} className={`flex w-full min-w-0 flex-col ${mine ? 'items-end' : 'items-start'}`}>
               <p
@@ -376,6 +538,16 @@ export const OfficeCopilot = ({
           void send();
         }}
       >
+        {(pendingCellEdit || isAsking(messages)) && working === null ? (
+          <div className='mb-2 flex gap-2'>
+            <Button type='button' variant='solid-fill' size='sm' onClick={() => void send('はい')}>
+              はい
+            </Button>
+            <Button type='button' variant='outline' size='sm' onClick={() => void send('いいえ')}>
+              いいえ
+            </Button>
+          </div>
+        ) : null}
         <textarea
           value={draft}
           rows={3}
