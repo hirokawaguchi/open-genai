@@ -99,6 +99,10 @@ nginx はそのクッキーがないリクエストをエディターへ通し�
 JavaScript は本体の URL に改訂を付けるので、イメージを更新したあとにページを再読み込みすると、新しい本体を取りに行きます。
 同じ URL は、ブラウザが一日再利用します。
 
+セットアップの書体一覧は Office イメージに同梱します。Noto Sans CJK KR と Noto Serif CJK KR は、
+公式の固定コミットからビルド時に取得し、SHA-256 を照合してから、SIL Open Font License と一緒に
+エディターと同じサーバーから配信します。既存の日本語4書体は ibisOffice の配信元を使います。
+
 ## ブラウザ
 
 WebGPU が必要です。対応していないブラウザでは、エディター自身が案内を出します。
@@ -115,4 +119,4 @@ WebGPU が必要です。対応していないブラウザでは、エディタ�
 | `OFFICE_MODEL` | （空。空なら `DEFAULT_MODEL`） | 文書画面のチャット、画像、図 |
 
 第三者ライセンスの表示は、配信ディレクトリの `license.md`（`/office-ui/license.md`）にあります。
-ソースはリリースのタグ `v<版>` と `office-ui/patches/keep-opened-source.patch` です。
+ソースはリリースのタグ `v<版>` と、本リポジトリの `office-ui/patches/`・`office-ui/fonts/` です。

@@ -75,6 +75,11 @@ The v0.8.10 build script calls scripts/check-web-sources.py and
 scripts/test-web.sh. Those files are not in the tag archive, so the local
 change skips each call when the file is absent.
 
+The default setup font list is packaged with the editor. It keeps the
+upstream Japanese fonts and serves the two unmodified Noto CJK KR fonts
+locally with their SIL Open Font License (fonts/OFL.txt).
+
 Corresponding source: the v0.8.10 tag archive, plus
-office-ui/patches/keep-opened-source.patch in the Open GENAI repository.
+the patches and fonts directories under office-ui/ in the Open GENAI
+repository.
 License: AGPL-3.0-only, the same as upstream. See license.md.
