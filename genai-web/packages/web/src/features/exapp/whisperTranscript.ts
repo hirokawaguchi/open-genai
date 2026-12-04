@@ -22,3 +22,17 @@ export const liveTranscript = (turns: LiveTurn[]): string =>
     .map((turn) => turn.text.trim())
     .filter(Boolean)
     .join('\n');
+
+/** この距離より下端に近ければ、新しい発話へ追従する。 */
+export const TRANSCRIPT_FOLLOW_PX = 80;
+
+export const transcriptFollowsBottom = (
+  scrollHeight: number,
+  scrollTop: number,
+  clientHeight: number,
+): boolean => {
+  if (clientHeight <= 0) {
+    return true;
+  }
+  return scrollHeight - scrollTop - clientHeight < TRANSCRIPT_FOLLOW_PX;
+};

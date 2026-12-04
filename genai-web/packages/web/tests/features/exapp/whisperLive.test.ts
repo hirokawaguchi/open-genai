@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { whisperLiveUrl } from '@/features/exapp/whisperLiveUrl';
 import { pcmBase64FromFloat, resampleLinear } from '@/features/exapp/whisperPcm';
-import { applyLiveMessage, liveTranscript } from '@/features/exapp/whisperTranscript';
+import {
+  applyLiveMessage,
+  liveTranscript,
+  transcriptFollowsBottom,
+} from '@/features/exapp/whisperTranscript';
 
 describe('whisperLiveUrl', () => {
   it('converts an absolute http API endpoint to ws', () => {
@@ -52,5 +56,11 @@ describe('whisperTranscript', () => {
       text: 'こんにちは',
     });
     expect(liveTranscript(done)).toBe('こんにちは');
+  });
+
+  it('follows the latest line only while the reader is near the bottom', () => {
+    expect(transcriptFollowsBottom(0, 0, 0)).toBe(true);
+    expect(transcriptFollowsBottom(800, 700, 120)).toBe(true);
+    expect(transcriptFollowsBottom(800, 200, 120)).toBe(false);
   });
 });
