@@ -861,6 +861,7 @@ def list_rows(
     offset: int = 0,
     limit: int = 50,
     include_deleted: bool = False,
+    mine: bool = False,
 ) -> tuple[dict[str, Any] | None, str | None]:
     db = connect()
     with _lock:
@@ -879,6 +880,9 @@ def list_rows(
         if assignee:
             where.append("assignee LIKE ? ESCAPE '\\'")
             params.append(_like(assignee))
+        if mine:
+            where.append("assignee = ?")
+            params.append(actor.user_id.strip()[:80])
         if date_from:
             where.append("created_at >= ?")
             params.append(date_from)

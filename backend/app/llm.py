@@ -164,6 +164,12 @@ def resolve_model(model: dict[str, Any] | None) -> str:
     return _resolve_model(model)
 
 
+def resolve_office_model() -> str:
+    """文書画面のチャット、画像、図。OFFICE_MODEL があればそれを使う。"""
+    chosen = os.environ.get("OFFICE_MODEL", "").strip()
+    return chosen or resolve_model(None)
+
+
 def _provider_for(model_id: str) -> Provider:
     """modelId からプロバイダを逆引き。未登録は既定プロバイダ。"""
     return _MODEL_INDEX.get(model_id, _DEFAULT_PROVIDER)

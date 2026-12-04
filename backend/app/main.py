@@ -60,6 +60,8 @@ from . import (
     access_split,
     artifact_delivery,
     notices,
+    office_copilot,
+    office_image,
     ops_login,
     portal_login,
     policy,
@@ -6740,6 +6742,67 @@ async def office_config(request: Request) -> JSONResponse:
             path="/office-ui/",
         )
     return response
+
+
+@app.post("/office/copilot")
+async def office_copilot_turn(request: Request) -> JSONResponse:
+    claims = _claims_from_request(request)
+    if not _user_id(claims):
+        return JSONResponse(status_code=401, content={"error": "認証が必要です"})
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"error": "JSON を読めませんでした"})
+    if not isinstance(body, dict):
+        return JSONResponse(status_code=400, content={"error": "JSON を読めませんでした"})
+    try:
+        result = await office_copilot.step(body)
+    except office_copilot.CopilotError as err:
+        return JSONResponse(status_code=400, content={"error": str(err)})
+    except Exception as err:
+        print(f"[office-copilot] {type(err).__name__}: {err}")
+        return JSONResponse(status_code=502, content={"error": "モデルに接続できませんでした"})
+    return JSONResponse(content=result)
+
+
+@app.post("/office/image")
+async def office_image_turn(request: Request) -> JSONResponse:
+    """画像の対話。モデルが返事か画像かを決め、画像にするときは説明を返す。生成と挿入はページが行う。"""
+    claims = _claims_from_request(request)
+    if not _user_id(claims):
+        return JSONResponse(status_code=401, content={"error": "認証が必要です"})
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"error": "JSON を読めませんでした"})
+    try:
+        result = await office_image.dialogue_turn(body if isinstance(body, dict) else {})
+    except office_image.ImageError as err:
+        return JSONResponse(status_code=400, content={"error": str(err)})
+    except Exception as err:
+        print(f"[office-image] {type(err).__name__}: {err}")
+        return JSONResponse(status_code=502, content={"error": "画像を用意できませんでした"})
+    return JSONResponse(content=result)
+
+
+@app.post("/office/diagram")
+async def office_diagram(request: Request) -> JSONResponse:
+    """図の対話。モデルが返事か図かを決め、図にするときは渡した種類の図を返す。描画と挿入はページが行う。"""
+    claims = _claims_from_request(request)
+    if not _user_id(claims):
+        return JSONResponse(status_code=401, content={"error": "認証が必要です"})
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"error": "JSON を読めませんでした"})
+    try:
+        result = await diagram_supplement.dialogue_turn(body if isinstance(body, dict) else {})
+    except diagram_supplement.DiagramError as err:
+        return JSONResponse(status_code=400, content={"error": str(err)})
+    except Exception as err:
+        print(f"[office-diagram] {type(err).__name__}: {err}")
+        return JSONResponse(status_code=502, content={"error": "図を用意できませんでした"})
+    return JSONResponse(content=result)
 
 
 @app.get("/office/gate")

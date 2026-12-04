@@ -10,6 +10,7 @@ import type { LedgerFile, LedgerRow } from '../ledger/types';
 import { readRememberedOfficeFile, stageOfficeFile } from './handoff';
 import { OFFICE_APPS, type OfficeAppId } from './kinds';
 import { officeRestorePlan, readOfficeBinding, writeOfficeBinding } from './lastDocument';
+import { OfficeCopilot } from './OfficeCopilot';
 import { useOfficeConfig } from './useOffice';
 
 type ExportResult = {
@@ -181,6 +182,7 @@ export const OfficePage = ({ appId }: { appId: OfficeAppId }) => {
     const remember = (row: OfficeSaveRow) => {
       const fileId = bodyFileId(row.files);
       if (!row.id || !fileId) return;
+      // 保存は file が毎回変わる。ここで先に合わせて、開いているエディタを読み直さない。
       openedKey.current = `${row.id}:${fileId}`;
       bindingRef.current = { rowId: row.id, fileId };
       writeOfficeBinding(app.id, row.id, fileId);
@@ -292,17 +294,27 @@ export const OfficePage = ({ appId }: { appId: OfficeAppId }) => {
     return () => window.removeEventListener('message', onMessage);
   }, [app.template, downloadCarrier, setSearchParams]);
 
-  if (!isLoading && enabled && staged) {
+  if (!isLoading && enabled) {
     return (
       <>
         <PageTitle title={documentTitle} />
-        <div className='relative flex h-[calc(100dvh-var(--header-height))] flex-col'>
-          <iframe
-            ref={iframeRef}
-            title={documentTitle}
-            src={src}
-            className='min-h-0 w-full flex-1 border-0 bg-white'
-          />
+        <div className='relative flex h-[calc(100dvh-var(--header-height))]'>
+          {staged && !stageError ? (
+            // file を key にすると、上書き保存のたびに開き直して初期画面に戻る。
+            <iframe
+              ref={iframeRef}
+              title={documentTitle}
+              src={src}
+              className='min-h-0 min-w-0 flex-1 border-0 bg-white'
+            />
+          ) : (
+            <div className='flex min-h-0 min-w-0 flex-1 items-center px-4'>
+              <p className='text-std-14N-160 text-solid-gray-700' role='status'>
+                {stageError || 'ファイルを開いています。'}
+              </p>
+            </div>
+          )}
+          <OfficeCopilot appId={app.id} iframeRef={iframeRef} />
           {notice ? (
             <div className='pointer-events-none absolute inset-x-0 bottom-12 z-10 flex justify-center px-4'>
               <div

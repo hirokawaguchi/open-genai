@@ -220,6 +220,7 @@ def list_rows(
     offset: int = 0,
     limit: int = 50,
     include_deleted: int = 0,
+    mine: int = 0,
     x_api_key: str | None = Header(default=None),
     x_user_id: str | None = Header(default=None),
     x_user_groups: str | None = Header(default=None),
@@ -244,6 +245,7 @@ def list_rows(
         offset=offset,
         limit=limit,
         include_deleted=bool(include_deleted),
+        mine=bool(mine),
     )
     if msg or saved is None:
         return _fail(msg)

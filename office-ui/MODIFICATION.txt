@@ -1,7 +1,7 @@
-This browser build of ibisOffice is based on the upstream tag v0.8.7
-(https://github.com/ibisjp/ibis-office) with one local change.
+This browser build of ibisOffice is based on the upstream tag v0.8.10
+(https://github.com/ibisjp/ibis-office) with local changes.
 
-The change keeps the opened package so File > Save, File > Save As, and the
+The changes keep the opened package so File > Save, File > Save As, and the
 download button can hand the current bytes to the embedding page. Save, Save
 As, and download are different messages (`save`, `save-as`, `download`).
 File > Save As asks for a name first. Saving a file that still has its
@@ -10,6 +10,36 @@ editor's own new-file name) asks for a name the same way. The name offered
 there is taken from the first text in the file. Upstream's browser entry reads the
 file for display only, then refuses to save it as a new document.
 
-Corresponding source: the v0.8.7 tag archive, plus
+The page can also run one tool from the document catalog on the open file
+(`office_tool`). The bytes stay in the page. A change becomes one undo step
+of the editor. Earlier undo steps of that window are replaced by that step.
+The first tools are read, replace, and insert: docx_get_text, docx_find_text,
+docx_replace_text, docx_insert_text, docx_insert_paragraph, xlsx_list_sheets,
+xlsx_get_cells, xlsx_set_cells, pptx_list_slides, pptx_get_slide,
+pptx_set_shape_text.
+
+After an edit, the page lays the document out again, so the status bar and
+the pages show the text that was just written.
+
+A picture the page already holds can be inserted with `docx_insert_picture` or
+`pptx_insert_picture` by passing `data_base64` (PNG or JPEG). No file is read
+from disk.
+
+The page can also read the Word selection (`docx_get_selection`): the selected
+text, whether it is only a caret, and the body paragraph and offset of each
+end. A draft the user has accepted is written with `docx_write_draft`, which
+replaces that range or inserts at the caret. A line break in the draft starts
+a new paragraph.
+
+The page fetches the editor at `pkg/ibis_office_app_bg.wasm?v=0.8.10-4`.
+The file name does not change between images, and a browser keeps one wasm
+URL for a day. The query changes when this patch changes, so reloading the
+page after an image update fetches the new editor.
+
+The v0.8.10 build script calls scripts/check-web-sources.py and
+scripts/test-web.sh. Those files are not in the tag archive, so the local
+change skips each call when the file is absent.
+
+Corresponding source: the v0.8.10 tag archive, plus
 office-ui/patches/keep-opened-source.patch in the Open GENAI repository.
 License: AGPL-3.0-only, the same as upstream. See license.md.

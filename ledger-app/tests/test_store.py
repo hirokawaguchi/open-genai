@@ -470,6 +470,17 @@ def test_ingest_splits_excel_rows_and_attaches_the_file(db: str) -> None:
     assert sample["status"] == "受付"
 
 
+def test_office_list_mine_keeps_other_people_out(db: str) -> None:
+    mine, err = store.save_office_file(actor(user_id="user-1"), filename="自分.docx", data=b"a")
+    assert err is None and mine is not None
+    other, err = store.save_office_file(actor(user_id="user-2"), filename="他人.docx", data=b"b")
+    assert err is None and other is not None
+    page, err = store.list_rows(actor(user_id="user-1"), mine["ledger_id"], mine=True)
+    assert err is None and page is not None
+    names = [item["name"] for row in page["rows"] for item in row["files"] if item.get("role") == "body"]
+    assert names == ["自分.docx"]
+
+
 def test_office_preview_shows_excel_cells() -> None:
     import io
 

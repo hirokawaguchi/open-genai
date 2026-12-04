@@ -9,9 +9,9 @@ services:
       context: ./office-ui
       dockerfile: Dockerfile
       args:
-        IBIS_OFFICE_VERSION: ${IBIS_OFFICE_VERSION:-0.8.7}
-        IBIS_OFFICE_SOURCE_SHA256: ${IBIS_OFFICE_SOURCE_SHA256:-bcc4779588b5a3e5ec15cd831a98ef132f908c797d6851f054071397d34cad84}
-    image: open-genai-office:${IBIS_OFFICE_VERSION:-0.8.7}
+        IBIS_OFFICE_VERSION: ${IBIS_OFFICE_VERSION:-0.8.10}
+        IBIS_OFFICE_SOURCE_SHA256: ${IBIS_OFFICE_SOURCE_SHA256:-33d7f53a7339ff9046ecedba40f2bb4bc09c87ba0020d97b027ecc209b9290bb}
+    image: open-genai-office:${IBIS_OFFICE_VERSION:-0.8.10}
     container_name: open-genai-office
     expose:
       - "8080"

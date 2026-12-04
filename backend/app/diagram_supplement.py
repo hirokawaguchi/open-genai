@@ -402,3 +402,184 @@ async def build_diagram(
         model,
     )
     return finalize_diagram(parse_diagram_response(raw, text), text, question)
+
+
+def _with_quote(content: str, quote: Any) -> str:
+    """選択した本文を、モデルへ渡す依頼に添える。画面の吹き出しには出さない。"""
+    if not isinstance(quote, str) or not quote.strip():
+        return content
+    body = quote.strip()[:2000]
+    joined = f"{content}\n\n（選択した本文）\n{body}"
+    if len(joined) <= MAX_DIALOGUE_CHARS:
+        return joined
+    room = MAX_DIALOGUE_CHARS - len(content) - len("（選択した本文）") - 4
+    if room < 20:
+        return content
+    return f"{content}\n\n（選択した本文）\n{body[:room]}"
+
+
+class DiagramError(ValueError):
+    """図の対話へ返す入力エラー。"""
+
+
+MAX_DIALOGUE_MESSAGES = 40
+MAX_DIALOGUE_CHARS = 4000
+
+_DIALOGUE_SYSTEM = """あなたは、開いている文書に入れる図を、対話の中で描く担当です。
+毎回、チャットの文章か draw_diagram のどちらか一つを返します。図の種類はフローに限りません。
+
+内容がまだ無いとき、または利用者が直しを求めているときは、図に何を出すかを短く提案して尋ねます。このときはツールを呼びません。
+図にしてよいと対話から判断できるときは、draw_diagram を一度だけ呼びます。判断は対話の内容で行い、特定の言葉が含まれることでは決めません。
+種類は内容で選びます。手順や分岐は flowchart、分類や全体と部分は mindmap、順番や時期は timeline、人や組織のやり取りは sequenceDiagram、状態の変化は stateDiagram-v2、割合は pie、期間のある作業は gantt です。
+mermaid には、その種類の mermaid を一つ書きます。説明やコードフェンスは付けません。
+段だけの手順をフローにするときは、text に段を番号付きで書いてもかまいません。mermaid があるときはそちらを使います。
+質問にはツールを使わず短く答えます。
+（選択した本文）が付いているときは、その本文を題材にします。項目の言葉は本文から取り、本文に無い事物は足しません。
+ツールを使えないときは、応答全体を {"tool":"draw_diagram","arguments":{"mermaid":"..."}} の JSON 一つにします。
+"""
+
+_DRAW_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "draw_diagram",
+        "description": "合意した内容を一つの図にする。mermaid に図を書く。種類は内容に合わせ、フローに限らない。",
+        "parameters": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "mermaid": {"type": "string", "description": "描く mermaid。先頭行で種類を書く。"},
+                "text": {"type": "string", "description": "段だけの手順をフローにするときの番号付きの段。mermaid があるときは使わない。"},
+            },
+            "required": [],
+        },
+    },
+}
+
+_PREAMBLE = ("次の順", "この内容で", "この構成で", "描いてよい", "描きます", "作りますか", "よろしいですか", "どうですか")
+
+
+def prepare_dialogue(body: dict[str, Any]) -> list[dict[str, str]]:
+    """図の対話履歴を確かめる。文書のバイト列は受け取らない。"""
+    if not isinstance(body, dict):
+        raise DiagramError("JSON を読めませんでした")
+    raw = body.get("messages")
+    if not isinstance(raw, list) or not raw:
+        raise DiagramError("メッセージがありません")
+    if len(raw) > MAX_DIALOGUE_MESSAGES:
+        raise DiagramError("メッセージが長すぎます")
+    messages: list[dict[str, str]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise DiagramError("メッセージの形が正しくありません")
+        role = item.get("role")
+        content = item.get("content")
+        if role not in ("user", "assistant") or not isinstance(content, str):
+            raise DiagramError("メッセージの形が正しくありません")
+        text = content.strip()
+        if not text:
+            raise DiagramError("メッセージがありません")
+        if len(text) > MAX_DIALOGUE_CHARS:
+            raise DiagramError("メッセージが長すぎます")
+        if role == "user":
+            text = _with_quote(text, item.get("quote"))
+        messages.append({"role": role, "content": text})
+    if messages[-1]["role"] != "user":
+        raise DiagramError("メッセージの形が正しくありません")
+    return messages
+
+
+def _pieces(text: str) -> list[str]:
+    """図の段になる短い言葉。前置きと問いかけは除く。"""
+    body = re.sub(r"（[^）]*）", "", text or "")
+    body = re.sub(r"\([^)]*\)", "", body)
+    body = body.replace("&", "と")
+    body = re.sub(r"(?:^|\n|\s)(?:\d+[.)]|[-*+・])\s+", "\n", body)
+    found: list[str] = []
+    seen: set[str] = set()
+    for part in re.split(r"[。！？\n、,，]+", body):
+        label = re.sub(r"[（）()]", "", _mindmap_label(part))
+        if len(label) < 2 or label in seen:
+            continue
+        if any(word in label for word in _PREAMBLE) or "ですか" in label or "ますか" in label:
+            continue
+        seen.add(label)
+        found.append(label)
+        if len(found) >= 8:
+            break
+    return found
+
+
+def flowchart_from_text(text: str) -> str | None:
+    """渡された段だけを、上から下へのフローにする。"""
+    steps = _pieces(text)
+    if len(steps) < 3:
+        return None
+    lines = ["flowchart TD"]
+    for index, step in enumerate(steps):
+        if index == 0:
+            continue
+        lines.append(f'  N{index - 1}["{steps[index - 1]}"] --> N{index}["{step}"]')
+    return "\n".join(lines)
+
+
+def _plain_reply(raw: str) -> str:
+    return _FENCE_RE.sub("", raw or "").strip()
+
+
+def _mermaid_argument(raw: str) -> str | None:
+    """モデルが書いた図。ページが描ける種類だけを受け取る。"""
+    text = (raw or "").strip()
+    if not text or len(text) > MAX_DIALOGUE_CHARS:
+        return None
+    fence = _FENCE_RE.search(text)
+    code = _strip_directives(fence.group(1) if fence else text)
+    if not code or not _DIAGRAM_HEAD_RE.match(code):
+        return None
+    return code
+
+
+def apply_model_choice(message: dict[str, Any]) -> dict[str, str]:
+    """モデルが選んだ一手を、図かチャットの文章にする。利用者の言葉では決めない。"""
+    from . import office_copilot
+
+    choice = office_copilot.interpret(message, {"draw_diagram"})
+    if choice.get("kind") != "tool":
+        text = _plain_reply(str(choice.get("text") or ""))
+        return {"kind": "message", "text": text or "どんな図か、教えてください。"}
+    arguments = choice.get("arguments") if isinstance(choice.get("arguments"), dict) else {}
+    written = str(arguments.get("mermaid") or "")
+    code = _mermaid_argument(written) if written.strip() else None
+    if written.strip() and not code:
+        return {"kind": "message", "text": "図の記述を読めなかったので、まだ描いていません。"}
+    if not code:
+        code = flowchart_from_text(str(arguments.get("text") or ""))
+    if not code:
+        return {"kind": "message", "text": "図にできる内容が足りなかったので、まだ描いていません。"}
+    return {"kind": "diagram", "mermaid": code, "text": "図にしました。"}
+
+
+async def _model_message(messages: list[dict[str, str]]) -> dict[str, Any]:
+    """モデルに、次の文章か draw_diagram かを選ばせる。"""
+    from shared.llm_fallback import post_chat
+
+    model_id = llm.resolve_office_model()
+    provider = llm._provider_for(model_id)
+    payload = llm._chat_payload(
+        provider,
+        model_id,
+        [{"role": "system", "content": _DIALOGUE_SYSTEM}, *messages],
+        stream=False,
+    )
+    payload["tools"] = [_DRAW_TOOL]
+    payload["tool_choice"] = "auto"
+    res = await post_chat(llm._endpoint(provider), payload, llm.REQUEST_TIMEOUT)
+    data = res.json()
+    choices = data.get("choices") or [{}]
+    message = choices[0].get("message") if isinstance(choices[0], dict) else None
+    return message if isinstance(message, dict) else {}
+
+
+async def dialogue_turn(body: dict[str, Any]) -> dict[str, str]:
+    """モデルの次の一手を実行する。図にするかどうかはモデルが決める。"""
+    messages = prepare_dialogue(body)
+    return apply_model_choice(await _model_message(messages))

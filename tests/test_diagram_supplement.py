@@ -249,3 +249,112 @@ def test_diagram_is_cached_until_the_message_is_saved_again(db_path):
     storage.save_message_diagram(chat_id, user, "msg-1", {"status": "none"})
     storage.delete_chat(chat_id, user, storage.DEFAULT_TENANT_ID)
     assert storage.get_message_diagram(chat_id, "msg-1") is None
+
+
+PROPOSAL = """次の順で描きます。
+1. 起床する
+2. 顔を洗う
+3. 朝食を食べる
+4. 家を出て通勤する
+この内容で描いてよいですか。
+"""
+
+
+def test_a_tool_choice_draws_the_steps_the_model_passed():
+    got = diagram_supplement.apply_model_choice(
+        {"tool_calls": [{"function": {"name": "draw_diagram", "arguments": {"text": PROPOSAL}}}]}
+    )
+    assert got["kind"] == "diagram"
+    assert got["mermaid"].startswith("flowchart TD")
+    assert "起床する" in got["mermaid"]
+    assert "家を出て通勤する" in got["mermaid"]
+    assert "次の順" not in got["mermaid"]
+    assert "この内容" not in got["mermaid"]
+
+
+def test_a_chat_reply_does_not_draw_even_if_the_user_agreed():
+    got = diagram_supplement.apply_model_choice({"content": PROPOSAL})
+    assert got == {"kind": "message", "text": PROPOSAL.strip()}
+
+
+def test_dialogue_follows_the_model_for_the_same_words(monkeypatch):
+    import asyncio
+
+    history = {
+        "messages": [
+            {"role": "user", "content": "朝起きて会社に行くまでの流れ"},
+            {"role": "assistant", "content": PROPOSAL},
+            {"role": "user", "content": "オッケー"},
+        ]
+    }
+
+    async def talk(_messages):
+        return {"content": "段を直します。着替えを足しますか。"}
+
+    monkeypatch.setattr(diagram_supplement, "_model_message", talk)
+    talked = asyncio.run(diagram_supplement.dialogue_turn(history))
+    assert talked["kind"] == "message"
+    assert "mermaid" not in talked
+
+    async def draw(_messages):
+        return {"tool_calls": [{"function": {"name": "draw_diagram", "arguments": {"text": PROPOSAL}}}]}
+
+    monkeypatch.setattr(diagram_supplement, "_model_message", draw)
+    drawn = asyncio.run(diagram_supplement.dialogue_turn(history))
+    assert drawn["kind"] == "diagram"
+    assert "顔を洗う" in drawn["mermaid"]
+
+
+def test_a_selected_passage_is_given_to_the_model(monkeypatch):
+    import asyncio
+
+    seen: dict[str, list] = {}
+
+    async def talk(messages):
+        seen["messages"] = messages
+        return {"content": "この文章を手順の図にしますか。"}
+
+    monkeypatch.setattr(diagram_supplement, "_model_message", talk)
+    got = asyncio.run(
+        diagram_supplement.dialogue_turn(
+            {"messages": [{"role": "user", "content": "この文章で図にして", "quote": "起床して、顔を洗い、家を出る。"}]}
+        )
+    )
+    assert got["kind"] == "message"
+    assert "顔を洗い" in seen["messages"][0]["content"]
+    assert "選択した本文" in seen["messages"][0]["content"]
+
+
+def test_a_written_diagram_keeps_its_kind():
+    mind = "mindmap\n  root((朝の準備))\n    起床\n    朝食"
+    got = diagram_supplement.apply_model_choice(
+        {"tool_calls": [{"function": {"name": "draw_diagram", "arguments": {"mermaid": mind}}}]}
+    )
+    assert got["kind"] == "diagram"
+    assert got["mermaid"].startswith("mindmap")
+    assert "flowchart" not in got["mermaid"]
+
+    sequence = "sequenceDiagram\n  利用者->>窓口: 申請する\n  窓口->>利用者: 受理する"
+    got = diagram_supplement.apply_model_choice(
+        {"tool_calls": [{"function": {"name": "draw_diagram", "arguments": {"mermaid": sequence, "text": PROPOSAL}}}]}
+    )
+    assert got["mermaid"].startswith("sequenceDiagram")
+    assert "起床する" not in got["mermaid"]
+
+    broken = diagram_supplement.apply_model_choice(
+        {"tool_calls": [{"function": {"name": "draw_diagram", "arguments": {"mermaid": "これは図ではありません"}}}]}
+    )
+    assert broken["kind"] == "message"
+    assert "mermaid" not in broken
+
+
+def test_a_json_tool_reply_draws_and_a_thin_one_does_not():
+    raw = '{"tool":"draw_diagram","arguments":{"text":"1. 起床する\\n2. 顔を洗う\\n3. 家を出る"}}'
+    got = diagram_supplement.apply_model_choice({"content": raw})
+    assert got["kind"] == "diagram"
+    assert "顔を洗う" in got["mermaid"]
+    thin = diagram_supplement.apply_model_choice(
+        {"tool_calls": [{"function": {"name": "draw_diagram", "arguments": {"text": "朝の流れ"}}}]}
+    )
+    assert thin["kind"] == "message"
+    assert "mermaid" not in thin

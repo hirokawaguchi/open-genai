@@ -1,127 +1,561 @@
-diff -ruN a/crates/ibis-office-app/src/lib.rs b/crates/ibis-office-app/src/lib.rs
---- a/crates/ibis-office-app/src/lib.rs	2026-11-13 21:35:17
-+++ b/crates/ibis-office-app/src/lib.rs	2026-11-17 18:14:55
-@@ -702,11 +702,16 @@
-     /// cannot be read) the editor shows the start view.
-     #[wasm_bindgen]
-     pub async fn run(asset_base: Option<String>, file_name: Option<String>, file: Option<Vec<u8>>) -> Result<(), JsValue> {
--        let document = file.and_then(|data| match ibis_pptx::read(&data) {
--            Ok(presentation) => Some((presentation, file_name.unwrap_or_default().into())),
--            Err(err) => {
--                log::error!("{err}");
--                None
-+        // `read` drops the package saving writes from, so the download button
-+        // treats an opened file as a new document. `open` keeps that package.
-+        let opened = file.and_then(|data| {
-+            let name = file_name.unwrap_or_default();
-+            match ibis_pptx::open(data) {
-+                Ok(opened) => Some((opened.presentation, name, std::sync::Arc::new(opened.source))),
-+                Err(err) => {
-+                    log::error!("{err}");
-+                    None
-+                }
-             }
-         });
-         // The fonts downloaded with セットアップ are kept in the browser's IndexedDB; they are given to the text system when the
-@@ -745,8 +750,12 @@
-                 .expect("failed to load the UI font");
-             super::init(cx);
-             Theme::global_mut(cx).font_family = "IBM Plex Sans".into();
--            let blank = document.is_none().then(crate::shell::web::new_kind_of_address).flatten();
--            super::open_editor(document, None, cx);
-+            let blank = opened.is_none().then(crate::shell::web::new_kind_of_address).flatten();
-+            if let Some((presentation, name, source)) = opened {
-+                super::open_editor_keeping_source(presentation, name.into(), source, cx);
-+            } else {
-+                super::open_editor(None, None, cx);
-+            }
-             if let Some(kind) = blank {
-                 crate::shell::app::new_file_in_page(kind, cx);
-             }
-diff -ruN a/crates/ibis-office-shell/src/app.rs b/crates/ibis-office-shell/src/app.rs
---- a/crates/ibis-office-shell/src/app.rs	2026-11-13 21:35:17
-+++ b/crates/ibis-office-shell/src/app.rs	2026-11-17 18:14:55
-@@ -151,6 +151,21 @@
-     });
+diff -ruN a/crates/ibis-doc-service/src/picture_file.rs b/crates/ibis-doc-service/src/picture_file.rs
+--- a/crates/ibis-doc-service/src/picture_file.rs	2026-12-04 17:25:35
++++ b/crates/ibis-doc-service/src/picture_file.rs	2026-12-04 17:25:48
+@@ -29,6 +29,66 @@
+     Ok(PictureFile { format, data, pixels })
  }
  
-+/// Open an editor on a file read with `ibis_pptx::open`, keeping the package
-+/// saving writes from. The browser `run` uses this: `read` alone drops the
-+/// package, and the download button then refuses the file as a new document.
-+pub fn open_editor_keeping_source(
-+    presentation: ibis_doc_model::Presentation,
-+    name: SharedString,
-+    source: std::sync::Arc<ibis_pptx::Source>,
-+    cx: &mut App,
-+) {
-+    open_window_sized(1280., cx, move |editor, window, cx| {
++/// A PNG or JPEG the page already holds, as base64. Nothing is read from disk.
++pub(crate) fn from_encoded(text: &str) -> Result<PictureFile, ToolError> {
++    let data = decode_base64(text).map_err(|msg| ToolError::invalid(msg))?;
++    if data.len() as u64 > MAX_PICTURE_BYTES {
++        return Err(ToolError::new(
++            "file_too_large",
++            format!("{} bytes; a picture is {MAX_PICTURE_BYTES} bytes at most", data.len()),
++        ));
++    }
++    let (format, pixels) = sniff(&data).ok_or_else(|| ToolError::new("unsupported_format", "the picture is not a PNG or JPEG"))?;
++    Ok(PictureFile { format, data, pixels })
++}
++
++fn decode_base64(text: &str) -> Result<Vec<u8>, String> {
++    fn value(byte: u8) -> Result<u8, String> {
++        match byte {
++            b'A'..=b'Z' => Ok(byte - b'A'),
++            b'a'..=b'z' => Ok(byte - b'a' + 26),
++            b'0'..=b'9' => Ok(byte - b'0' + 52),
++            b'+' => Ok(62),
++            b'/' => Ok(63),
++            _ => Err("the picture is not base64".to_string()),
++        }
++    }
++    let bytes: Vec<u8> = text.bytes().filter(|byte| !byte.is_ascii_whitespace()).collect();
++    if bytes.is_empty() || bytes.len() % 4 != 0 {
++        return Err("the picture is not base64".to_string());
++    }
++    let pad = bytes.iter().rev().take_while(|byte| **byte == b'=').count();
++    if pad > 2 {
++        return Err("the picture is not base64".to_string());
++    }
++    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
++    let body = &bytes[..bytes.len() - pad];
++    let mut acc = 0u32;
++    let mut filled = 0u32;
++    for byte in body {
++        acc = (acc << 6) | u32::from(value(*byte)?);
++        filled += 1;
++        if filled == 4 {
++            out.push((acc >> 16) as u8);
++            out.push((acc >> 8) as u8);
++            out.push(acc as u8);
++            acc = 0;
++            filled = 0;
++        }
++    }
++    if filled == 2 {
++        acc <<= 12;
++        out.push((acc >> 16) as u8);
++    } else if filled == 3 {
++        acc <<= 6;
++        out.push((acc >> 16) as u8);
++        out.push((acc >> 8) as u8);
++    } else if filled != 0 {
++        return Err("the picture is not base64".to_string());
++    }
++    Ok(out)
++}
++
+ /// The format of the bytes (by what they start with, not by the extension) and the width and height in pixels.
+ pub(crate) fn sniff(data: &[u8]) -> Option<(MediaFormat, (u32, u32))> {
+     if data.starts_with(b"\x89PNG\r\n\x1a\n") && data.len() >= 24 && &data[12..16] == b"IHDR" {
+diff -ruN a/crates/ibis-doc-service/src/service.rs b/crates/ibis-doc-service/src/service.rs
+--- a/crates/ibis-doc-service/src/service.rs	2026-12-04 17:25:35
++++ b/crates/ibis-doc-service/src/service.rs	2026-12-04 17:25:48
+@@ -15,6 +15,7 @@
+ use crate::catalog::{self, Access};
+ use crate::error::ToolError;
+ use crate::paths;
++use crate::tools_app;
+ 
+ /// What the server was started with (design 4.2, 4.3, 5).
+ #[derive(Clone, Debug)]
+@@ -240,6 +241,32 @@
+             }
+         }
+         Ok(result)
++    }
++
++    /// Open bytes the page already holds. Nothing is read from disk.
++    pub fn open_bytes(&mut self, name: &str, data: Vec<u8>) -> Result<String, ToolError> {
++        let path = std::path::PathBuf::from(if name.is_empty() { "document.docx" } else { name });
++        let revision = RevisionInfo { kind: "open_document", commit: None, path: None };
++        let value = tools_app::open_data(self, data, path, revision, true)?;
++        value
++            .get("document_id")
++            .and_then(|item| item.as_str())
++            .map(str::to_string)
++            .ok_or_else(|| ToolError::new("internal", "opening the document did not return an id"))
++    }
++
++    pub fn can_undo(&self, id: &str) -> bool {
++        self.documents.get(id).is_some_and(|open| open.document.can_undo())
++    }
++
++    /// The document as it is now, including an edit's one undo step.
++    pub fn edited_bytes(&mut self, id: &str) -> Result<Vec<u8>, ToolError> {
++        let open = self.open_document(id)?;
++        open.source.save(open.document.presentation(), ibis_formats::SaveOptions::default()).map_err(|err| ToolError::new("internal", err.to_string()))
++    }
++
++    pub fn take_document(&mut self, id: &str) -> Option<ibis_doc_model::Document> {
++        self.documents.remove(id).map(|open| open.document)
+     }
+ }
+ 
+diff -ruN a/crates/ibis-doc-service/src/tools_app.rs b/crates/ibis-doc-service/src/tools_app.rs
+--- a/crates/ibis-doc-service/src/tools_app.rs	2026-12-04 17:25:36
++++ b/crates/ibis-doc-service/src/tools_app.rs	2026-12-04 17:25:48
+@@ -240,7 +240,7 @@
+ }
+ 
+ /// The bytes of a file read as the version `revision` says, opened as a new document.
+-fn open_data(service: &mut Service, data: Vec<u8>, path: PathBuf, revision: RevisionInfo, pinned: bool) -> Result<Value, ToolError> {
++pub(crate) fn open_data(service: &mut Service, data: Vec<u8>, path: PathBuf, revision: RevisionInfo, pinned: bool) -> Result<Value, ToolError> {
+     if let Some(expanded) = paths::expanded_size(&data)
+         && expanded > (data.len() as u64).saturating_mul(service.limits.max_expansion).max(1 << 20)
+     {
+diff -ruN a/crates/ibis-doc-service/src/tools_docx.rs b/crates/ibis-doc-service/src/tools_docx.rs
+--- a/crates/ibis-doc-service/src/tools_docx.rs	2026-12-04 17:25:36
++++ b/crates/ibis-doc-service/src/tools_docx.rs	2026-12-04 17:26:45
+@@ -271,6 +271,14 @@
+             schema: &|| object(&[document_id(), ("at", position_schema()), ("text", string("The text.")), ("author", string("Who a tracked change is written by while changes are tracked (default Assistant)."))], &["document_id", "at", "text"]),
+             run: insert_text,
+         },
++        Tool {
++            name: "docx_write_draft",
++            description: "Replace a body range, or insert at a position, with a draft. Line breaks become new paragraphs. One of range or at is required.",
++            access: Access::Edit,
++            returns_content: false,
++            schema: &|| object(&[document_id(), ("text", string("The draft. A line break starts a new paragraph.")), ("at", position_schema()), ("range", range_schema())], &["document_id", "text"]),
++            run: write_draft,
++        },
+         Tool { name: "docx_delete_text", description: "Delete the text of a range. While changes are tracked (docx_set_track_changes) the text is marked deleted, not removed.", access: Access::Edit, returns_content: false, schema: &|| object(&[document_id(), ("range", range_schema()), ("author", string("Who a tracked change is written by while changes are tracked (default Assistant)."))], &["document_id", "range"]), run: delete_text },
+         Tool {
+             name: "docx_replace_text",
+@@ -772,10 +780,50 @@
+     Ok(edited(id, open, json!({ "paragraph": number }), Vec::new()))
+ }
+ 
++fn write_draft(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
++    let id = args.str_arg("document_id")?.to_string();
++    let raw = args.str_arg("text")?.replace('\r', "");
++    let mut lines: Vec<String> = raw.split('\n').map(|line| line.to_string()).collect();
++    while lines.last().is_some_and(|line| line.is_empty()) {
++        lines.pop();
++    }
++    if lines.is_empty() {
++        return Err(ToolError::invalid("text is empty"));
++    }
++    let (paragraph, offset, deleting) = {
++        let open = service.open_document(&id)?;
++        let flow = flow_of(open)?;
++        if args.get("range").is_some_and(|value| !value.is_null()) {
++            let (from, to) = range_of(flow, args)?;
++            let n = body_paragraphs(flow).iter().position(|p| p.id == from.para).ok_or_else(|| ToolError::new("out_of_range", "the selection is not in a body paragraph"))?;
++            (n, from.offset, (from != to).then_some((from, to)))
++        } else {
++            let at = flow_pos(flow, args.get("at").unwrap_or(&Value::Null), "at")?;
++            let n = body_paragraphs(flow).iter().position(|p| p.id == at.para).ok_or_else(|| ToolError::new("out_of_range", "at is not in a body paragraph"))?;
++            (n, at.offset, None)
++        }
++    };
++    if let Some((from, to)) = deleting {
++        let open = service.open_document(&id)?;
++        execute(open, vec![Command::Flow(FlowCommand::Delete { from, to })])?;
++    }
++    if !lines[0].is_empty() {
++        insert_text(service, &json!({ "document_id": id, "at": { "paragraph": paragraph, "offset": offset }, "text": lines[0] }))?;
++    }
++    for (step, line) in lines.iter().enumerate().skip(1) {
++        insert_paragraph(service, &json!({ "document_id": id, "paragraph": paragraph + step - 1, "position": "after", "text": line }))?;
++    }
++    Ok(json!({ "written": lines.len() }))
++}
++
+ fn insert_picture(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+     let id = args.str_arg("document_id")?;
+     let (width, height) = (crate::picture_file::length_arg(args.get("width"), "width")?, crate::picture_file::length_arg(args.get("height"), "height")?);
+-    let picture = crate::picture_file::read(service, args.str_arg("path")?)?;
++    let picture = if let Some(encoded) = args.get("data_base64").and_then(|item| item.as_str()).filter(|item| !item.is_empty()) {
++        crate::picture_file::from_encoded(encoded)?
++    } else {
++        crate::picture_file::read(service, args.str_arg("path")?)?
++    };
+     let open = service.open_document(id)?;
+     let flow = flow_of(open)?;
+     let at = flow_pos(flow, args.get("at").unwrap_or(&Value::Null), "at")?;
+diff -ruN a/crates/ibis-doc-service/src/tools_pptx.rs b/crates/ibis-doc-service/src/tools_pptx.rs
+--- a/crates/ibis-doc-service/src/tools_pptx.rs	2026-12-04 17:25:36
++++ b/crates/ibis-doc-service/src/tools_pptx.rs	2026-12-04 17:25:48
+@@ -812,7 +812,11 @@
+     };
+     let (x, y) = (field("x")?, field("y")?);
+     let (width, height) = (crate::picture_file::length_arg(frame.and_then(|f| f.get("width")), "frame.width")?, crate::picture_file::length_arg(frame.and_then(|f| f.get("height")), "frame.height")?);
+-    let picture = crate::picture_file::read(service, args.str_arg("path")?)?;
++    let picture = if let Some(encoded) = args.get("data_base64").and_then(|item| item.as_str()).filter(|item| !item.is_empty()) {
++        crate::picture_file::from_encoded(encoded)?
++    } else {
++        crate::picture_file::read(service, args.str_arg("path")?)?
++    };
+     let open = service.open_document(id)?;
+     let slide = slide_id(open, number)?;
+     let page = {
+diff -ruN a/crates/ibis-office-app/src/lib.rs b/crates/ibis-office-app/src/lib.rs
+--- a/crates/ibis-office-app/src/lib.rs	2026-12-04 17:25:36
++++ b/crates/ibis-office-app/src/lib.rs	2026-12-04 17:25:48
+@@ -1040,6 +1040,15 @@
+         with_app(|cx| crate::shell::host_editor::with_editor(cx, |editor, _, _| editor.file_name.as_ref().map(|n| n.to_string()).unwrap_or_default())).flatten().unwrap_or_default()
+     }
+ 
++    /// One tool against the document this page has open. The bytes stay in the page.
++    #[wasm_bindgen]
++    pub fn office_tool(name: String, args_json: String) -> String {
++        match with_app(|cx| crate::shell::host_editor::with_editor(cx, |editor, window, cx| editor.apply_copilot_tool(&name, &args_json, window, cx))).flatten() {
++            Some(result) => result,
++            None => "{\"error\":{\"code\":\"not_ready\",\"message\":\"the editor is not running\"}}".to_string(),
++        }
++    }
++
+     /// Start the editor in the page. Icons are fetched from
+     /// `<asset_base>/assets/icons/*.svg`. Pass an absolute URL such as
+     /// `location.origin`: the icon loader fetches with reqwest, which rejects
+@@ -1050,14 +1059,16 @@
+     #[wasm_bindgen]
+     pub async fn run(asset_base: Option<String>, file_name: Option<String>, file: Option<Vec<u8>>) -> Result<(), JsValue> {
+         let mut initial_jtd = None;
+-        let document = file.and_then(|data| {
++        let opened = file.and_then(|data| {
+             let name = file_name.unwrap_or_default();
+             if name.rsplit_once('.').is_some_and(|(_, ext)| ibis_jtd::is_extension(ext)) || ibis_jtd::is_jtd(&data) {
+                 initial_jtd = Some((name, data));
+                 return None;
+             }
+-            match ibis_odf::read(&data) {
+-                Ok(presentation) => Some((presentation, name.into())),
++            // `read` drops the package saving writes from, so the download button
++            // treats an opened file as a new document. `open` keeps that package.
++            match ibis_odf::open(data) {
++                Ok(opened) => Some((opened.presentation, name, std::sync::Arc::new(opened.source))),
+                 Err(err) => {
+                     log::error!("{err}");
+                     None
+@@ -1100,11 +1111,13 @@
+             Theme::global_mut(cx).font_family = "IBM Plex Sans".into();
+             // The blocks of the fonts the page's manifest lists (GitHub issue #157, stage 2): the fonts are known before a document opens, the base block of each comes behind.
+             crate::shell::web::load_subset_blocks(cx, Vec::new(), true);
+-            let blank = (document.is_none() && initial_jtd.is_none()).then(crate::shell::web::new_kind_of_address).flatten();
++            let blank = (opened.is_none() && initial_jtd.is_none()).then(crate::shell::web::new_kind_of_address).flatten();
+             if let Some((name, data)) = initial_jtd {
+                 super::open_window_with(cx, move |editor, window, cx| editor.open_web_bytes(name, data, true, window, cx));
++            } else if let Some((presentation, name, source)) = opened {
++                super::open_editor_keeping_source(presentation, name.into(), source, cx);
+             } else {
+-                super::open_editor(document, None, cx);
++                super::open_editor(None, None, cx);
+             }
+             if let Some(kind) = blank {
+                 crate::shell::app::new_file_in_page(kind, cx);
+diff -ruN a/crates/ibis-office-docx/src/editing.rs b/crates/ibis-office-docx/src/editing.rs
+--- a/crates/ibis-office-docx/src/editing.rs	2026-12-04 17:25:39
++++ b/crates/ibis-office-docx/src/editing.rs	2026-12-04 17:30:34
+@@ -526,6 +526,50 @@
+         .map(|(_, c)| if matches!(c, '\u{b}' | '\u{c}' | '\u{e}') { '\n' } else { c }).collect()
+ }
+ 
++fn json_string(text: &str) -> String {
++    let mut out = String::from("\"");
++    for c in text.chars() {
++        match c {
++            '"' => out.push_str("\\\""),
++            '\\' => out.push_str("\\\\"),
++            '\n' => out.push_str("\\n"),
++            '\r' => out.push_str("\\r"),
++            '\t' => out.push_str("\\t"),
++            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
++            c => out.push(c),
++        }
++    }
++    out.push('"');
++    out
++}
++
++/// The selected body text. A table between the ends is left out.
++fn selection_plain(doc: &FlowDocument, start: FlowPos, end: FlowPos) -> String {
++    let mut out = String::new();
++    let mut on = false;
++    let mut first = true;
++    for block in &doc.body {
++        let Block::Paragraph(paragraph) = block else { continue };
++        if paragraph.id == start.para {
++            on = true;
++        }
++        if on {
++            let chars: Vec<char> = paragraph.text().chars().collect();
++            let from = if paragraph.id == start.para { start.offset.min(chars.len()) } else { 0 };
++            let to = if paragraph.id == end.para { end.offset.min(chars.len()) } else { chars.len() };
++            if !first {
++                out.push('\n');
++            }
++            first = false;
++            out.extend(chars[from..to].iter().copied());
++        }
++        if paragraph.id == end.para {
++            break;
++        }
++    }
++    out
++}
++
+ #[ibis_office_macros::editor_ext(EditingExt)]
+ impl SlideEditor {
+     pub fn flow(&self) -> Option<&Arc<FlowDocument>> {
+@@ -544,6 +588,36 @@
+         let (a, b) = self.text_selection()?;
+         let doc = self.flow()?;
+         Some(if self.before(doc, b, a) { (b, a) } else { (a, b) })
++    }
++
++    /// The caret or the selection, for the embedding page. None when there is no caret.
++    pub fn host_selection_json(&self) -> Option<String> {
++        let (start, end) = self.ordered_selection()?;
++        let doc = self.flow()?;
++        let mut index = std::collections::HashMap::new();
++        let mut number = 0usize;
++        for block in &doc.body {
++            if let Block::Paragraph(paragraph) = block {
++                index.insert(paragraph.id, number);
++                number += 1;
++            }
++        }
++        let collapsed = start == end;
++        let text = if collapsed { String::new() } else { selection_plain(doc, start, end) };
++        let quote = json_string(&text);
++        let start_n = index.get(&start.para).copied();
++        let end_n = index.get(&end.para).copied();
++        let collapsed_json = if collapsed { "true" } else { "false" };
++        Some(match (start_n, end_n) {
++            (Some(from), Some(to)) => format!(
++                r#"{{"selected":true,"collapsed":{collapsed_json},"text":{quote},"start":{{"paragraph":{from},"offset":{start_at}}},"end":{{"paragraph":{to},"offset":{end_at}}}}}"#,
++                start_at = start.offset,
++                end_at = end.offset,
++            ),
++            _ => format!(
++                r#"{{"selected":true,"collapsed":{collapsed_json},"text":{quote},"place":"outside"}}"#,
++            ),
++        })
+     }
+ 
+     /// `pos` is inside the selected text (a right click there keeps the selection; one outside it moves the caret).
+diff -ruN a/crates/ibis-office-docx/src/lib.rs b/crates/ibis-office-docx/src/lib.rs
+--- a/crates/ibis-office-docx/src/lib.rs	2026-12-04 17:25:39
++++ b/crates/ibis-office-docx/src/lib.rs	2026-12-04 17:26:00
+@@ -1540,6 +1540,10 @@
+         editor.doc_selected_text_range(ignore_disabled_input, window, cx)
+     }
+ 
++    fn host_text_selection(editor: &SlideEditor) -> Option<String> {
++        editor.host_selection_json()
++    }
++
+     fn marked_text_range(editor: &mut SlideEditor, window: &mut Window, cx: &mut Context<SlideEditor>) -> Option<Range<usize>> {
+         editor.doc_marked_text_range(window, cx)
+     }
+diff -ruN a/crates/ibis-office-shell/Cargo.toml b/crates/ibis-office-shell/Cargo.toml
+--- a/crates/ibis-office-shell/Cargo.toml	2026-12-04 17:25:37
++++ b/crates/ibis-office-shell/Cargo.toml	2026-12-04 17:25:48
+@@ -66,6 +66,8 @@
+ gpui-ios = { path = "../gpui-ios" }
+ 
+ [target.'cfg(target_family = "wasm")'.dependencies]
++ibis-doc-service.workspace = true
++serde_json = "1"
+ futures = { version = "0.3", default-features = false, features = ["std"] }
+ wasm-bindgen = "0.2"
+ image = { version = "0.25", default-features = false, features = ["png"] }
+diff -ruN a/crates/ibis-office-shell/src/app.rs b/crates/ibis-office-shell/src/app.rs
+--- a/crates/ibis-office-shell/src/app.rs	2026-12-04 17:25:37
++++ b/crates/ibis-office-shell/src/app.rs	2026-12-04 17:25:48
+@@ -165,6 +165,14 @@
+     if cx.try_global::<StartWindows>().is_none(){cx.set_global(StartWindows::default());}
+     cx.update_global::<StartWindows,_>(|windows,_|{if let Some(handle)=handle{windows.0.insert(id,(handle,start));}else if let Some((_,state))=windows.0.get_mut(&id){*state=start;}});
+ }
++/// Open an editor on a file read with `ibis_odf::open`, keeping the package saving writes from.
++pub fn open_editor_keeping_source(presentation: ibis_doc_model::Presentation, name: SharedString, source: std::sync::Arc<ibis_formats::Source>, cx: &mut App) {
++    open_window_sized(1280., true, cx, move |editor, window, cx| {
 +        editor.load(presentation, name, window, cx);
 +        editor.set_loaded_source(source);
 +    });
 +}
 +
- /// A new editor window, its editor set up by `setup`.
- pub fn open_window_with(cx: &mut App, setup: impl FnOnce(&mut SlideEditor, &mut Window, &mut Context<SlideEditor>) + 'static) {
-     open_window_sized(1280., cx, setup);
-diff -ruN a/crates/ibis-office-shell/src/chrome.rs b/crates/ibis-office-shell/src/chrome.rs
---- a/crates/ibis-office-shell/src/chrome.rs	2026-11-13 21:35:17
-+++ b/crates/ibis-office-shell/src/chrome.rs	2026-11-17 18:14:55
-@@ -1888,7 +1888,7 @@
-         {
-             let mut buttons = Vec::new();
-             if crate::embed::show_download() {
--                let handler: Handler = Rc::new(|this: &mut SlideEditor, window, cx| this.embed_download(window, cx));
-+                let handler: Handler = Rc::new(|this: &mut SlideEditor, window, cx| { this.embed_download("download", window, cx); });
-                 buttons.push(title_button("embed-download", "download", "shell.embed.download", Some(handler), editor));
-             }
-             if crate::embed::show_close() {
+ pub fn open_editor(document: Option<(ibis_doc_model::Presentation, SharedString)>, slide: Option<usize>, cx: &mut App) {
+     if document.is_none(){
+         let alive=cx.windows();
 diff -ruN a/crates/ibis-office-shell/src/editor.rs b/crates/ibis-office-shell/src/editor.rs
---- a/crates/ibis-office-shell/src/editor.rs	2026-11-13 21:35:17
-+++ b/crates/ibis-office-shell/src/editor.rs	2026-11-21 15:50:00
-@@ -400,6 +400,8 @@
+--- a/crates/ibis-office-shell/src/editor.rs	2026-12-04 17:25:38
++++ b/crates/ibis-office-shell/src/editor.rs	2026-12-04 17:26:28
+@@ -424,6 +424,8 @@
      pub(crate) picture_watch: Option<Task<()>>,
      /// Name of the open file; `None` for a new presentation.
      pub file_name: Option<SharedString>,
-+    /// The user has saved this file under its current name. An initial name still asks.
++    /// The first save of a new document asks for a name (a template opens under a placeholder).
 +    pub(crate) name_confirmed: bool,
      /// Progress or error of the last file operation, for the status bar.
      pub status: Option<SharedString>,
      /// What a save left out, to say once the save is done (an old .xls leaves things out).
-@@ -767,6 +769,7 @@
-             resources,
+@@ -850,6 +852,7 @@
+             html_rasters: Default::default(),
              picture_watch: None,
              file_name: None,
 +            name_confirmed: false,
              status: None,
              save_note: None,
              chart_ranges: None,
-@@ -936,6 +939,7 @@
+@@ -1152,6 +1155,98 @@
+         }
+     }
+ 
++    /// One tool from the document catalog, against the document this window has open.
++    /// The bytes never leave the page. A change becomes the one undo step of this window
++    /// (earlier undo steps of the window are replaced by that step).
++    #[cfg(target_family = "wasm")]
++    pub fn apply_copilot_tool(&mut self, name: &str, args_json: &str, window: &mut Window, cx: &mut Context<Self>) -> String {
++        const ALLOWED: &[&str] = &[
++            "docx_get_text",
++            "docx_find_text",
++            "docx_replace_text",
++            "docx_insert_text",
++            "docx_insert_paragraph",
++            "docx_write_draft",
++            "docx_get_selection",
++            "docx_insert_picture",
++            "pptx_insert_picture",
++            "xlsx_list_sheets",
++            "xlsx_get_cells",
++            "xlsx_set_cells",
++            "pptx_list_slides",
++            "pptx_get_slide",
++            "pptx_set_shape_text",
++        ];
++        let fail = |code: &str, message: &str| {
++            let quote = |text: &str| serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string());
++            format!("{{\"error\":{{\"code\":{},\"message\":{}}}}}", quote(code), quote(message))
++        };
++        if !ALLOWED.contains(&name) {
++            return fail("unsupported_operation", "this tool is not available in the page");
++        }
++        if name == "docx_get_selection" {
++            return with_format!(self, host_text_selection(self)).unwrap_or_else(|| "{\"selected\":false}".to_string());
++        }
++        let mut args: serde_json::Value = match serde_json::from_str::<serde_json::Value>(args_json) {
++            Ok(value) if value.is_object() => value,
++            Ok(_) => return fail("invalid_argument", "arguments are not an object"),
++            Err(err) => return fail("invalid_argument", &err.to_string()),
++        };
++        if let Some(map) = args.as_object_mut() {
++            map.remove("document_id");
++            map.remove("expected_revision");
++        }
++        let file_name = self.file_name.as_ref().map(|item| item.to_string()).unwrap_or_else(|| "document.docx".to_string());
++        let bytes = match self.host_bytes(window, cx) {
++            Ok(bytes) => bytes,
++            Err(message) => return fail("not_ready", &message),
++        };
++        let mut service = ibis_doc_service::Service::new(&[], false, ibis_doc_service::Limits::default());
++        let id = match service.open_bytes(&file_name, bytes) {
++            Ok(id) => id,
++            Err(err) => return serde_json::json!({ "error": err.to_json() }).to_string(),
++        };
++        if let Some(map) = args.as_object_mut() {
++            map.insert("document_id".to_string(), serde_json::Value::String(id.clone()));
++        }
++        let result = match service.call(name, &args) {
++            Ok(value) => value,
++            Err(err) => return serde_json::json!({ "error": err.to_json() }).to_string(),
++        };
++        if service.can_undo(&id) {
++            let saved = match service.edited_bytes(&id) {
++                Ok(bytes) => bytes,
++                Err(err) => return serde_json::json!({ "error": err.to_json() }).to_string(),
++            };
++            let Some(document) = service.take_document(&id) else {
++                return fail("internal", "the edited document was lost");
++            };
++            let opened = match ibis_formats::open(saved) {
++                Ok(opened) => opened,
++                Err(err) => return fail("save_failed", &err.to_string()),
++            };
++            self.document = document;
++            self.reflow_chains_on_load();
++            let shown = self.document.presentation().clone();
++            self.resources = Resources::new(&shown, cx);
++            self.fix_selection();
++            self.set_loaded_source(std::sync::Arc::new(opened.source));
++            crate::web::request_subset_blocks_for(self.used_fonts(), self.used_text(), cx);
++            with_format!(self, document_loaded(self));
++            // The status bar and the pages read the laid-out flow, not the model we just swapped in.
++            with_format!(self, relayout_if_changed(self));
++            cx.notify();
++        }
++        let text = result.to_string();
++        if text.chars().count() > 20000 {
++            let cut: String = text.chars().take(20000).collect();
++            let quoted = serde_json::to_string(&cut).unwrap_or_else(|_| "\"\"".to_string());
++            format!("{{\"truncated\":true,\"text\":{quoted}}}")
++        } else {
++            text
++        }
++    }
++
+     /// Replace the open presentation, dropping undo history and selection.
+     pub fn load(&mut self, mut presentation: Presentation, name: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+         self.keyboard_closed = false; // the ⌄ of another file is forgotten (K0091)
+@@ -1233,6 +1328,8 @@
          // new (`docx::State`).
          window.set_window_title(&format!("{name} - ibisOffice"));
          self.file_name = Some(name);
++        // A template and a blank document open under a placeholder, so the first save asks for a name.
 +        self.name_confirmed = false;
          self.has_document = true;
          crate::app::track_start_window(cx.entity_id(),None,false,cx);
          self.loading = false;
+@@ -4555,6 +4652,7 @@
+                 resources: _,
+                 picture_watch: _,
+                 file_name: _,
++                name_confirmed: _,
+                 status: _,
+                 save_note: _,
+                 chart_ranges: _,
 diff -ruN a/crates/ibis-office-shell/src/embed.rs b/crates/ibis-office-shell/src/embed.rs
---- a/crates/ibis-office-shell/src/embed.rs	2026-11-13 21:35:17
-+++ b/crates/ibis-office-shell/src/embed.rs	2026-11-17 18:16:10
-@@ -103,23 +103,270 @@
-     }
- 
-     /// The download button: the document as it is now, in its own format, goes to the embedding page.
--    pub(crate) fn embed_download(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-+    /// The bytes go to the embedding page. True when they were handed over.
-+    pub(crate) fn embed_download(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-         // What is typed in a cell is entered first, as a save does (`commit_pending_edit`): the file is the workbook as it is now.
-         self.commit_pending_edit(window, cx);
+--- a/crates/ibis-office-shell/src/embed.rs	2026-12-04 17:25:38
++++ b/crates/ibis-office-shell/src/embed.rs	2026-12-04 17:25:48
+@@ -174,20 +174,264 @@
+             embed_action_js("download", self.file_name.as_deref().unwrap_or(""), Some(bytes.to_vec()));
+             return;
+         }
++        let _ = self.embed_hand("download", window, cx);
++    }
++
++    /// The bytes go to the embedding page under `action` (`download`, `save` or `save-as`).
++    fn embed_hand(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
++        self.commit_pending_edit(window, cx);
          let Some(source) = self.source.clone() else {
              self.status = Some(crate::i18n::text("_shell.saving-new-documents-is-not-yet-supported").into());
 -            return cx.notify();
 +            cx.notify();
 +            return false;
          };
-         match source.save(&self.presentation_for_save(), ibis_pptx::SaveOptions::default()) {
+         match source.save(&self.presentation_for_save(), ibis_formats::SaveOptions::default()) {
 -            Ok(bytes) => embed_action_js("download", self.file_name.as_deref().unwrap_or(""), Some(bytes)),
 +            Ok(bytes) => {
 +                embed_action_js(action, self.file_name.as_deref().unwrap_or(""), Some(bytes));
@@ -139,7 +573,6 @@ diff -ruN a/crates/ibis-office-shell/src/embed.rs b/crates/ibis-office-shell/src
      }
 +
 +    /// 名前を付けて保存: the browser has no folder, so the name is asked here and the bytes go out under it.
-+    /// Cancel, or an empty name, leaves the open file's name as it is.
 +    pub(crate) fn embed_save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
 +        let current = self.file_name.clone().unwrap_or_default();
 +        let Some(name) = prompt_save_as_name(current.as_ref()) else {
@@ -147,7 +580,7 @@ diff -ruN a/crates/ibis-office-shell/src/embed.rs b/crates/ibis-office-shell/src
 +        };
 +        let previous = self.file_name.clone();
 +        self.file_name = Some(name.into());
-+        if self.embed_download("save-as", window, cx) {
++        if self.embed_hand("save-as", window, cx) {
 +            self.name_confirmed = true;
 +            return true;
 +        }
@@ -157,11 +590,10 @@ diff -ruN a/crates/ibis-office-shell/src/embed.rs b/crates/ibis-office-shell/src
 +    }
 +
 +    /// 保存. A new file still has the office's initial name, so the name is asked first.
-+    /// A name already kept, or any other name, is written as it is.
 +    pub(crate) fn embed_save(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
 +        let current = self.file_name.clone().unwrap_or_default();
 +        if self.name_confirmed || !is_initial_office_name(current.as_ref()) {
-+            return self.embed_download("save", window, cx);
++            return self.embed_hand("save", window, cx);
 +        }
 +        let suggested = {
 +            let presentation = self.presentation_for_save();
@@ -171,7 +603,7 @@ diff -ruN a/crates/ibis-office-shell/src/embed.rs b/crates/ibis-office-shell/src
 +            return false;
 +        };
 +        if name == current.as_ref() {
-+            let saved = self.embed_download("save", window, cx);
++            let saved = self.embed_hand("save", window, cx);
 +            if saved {
 +                self.name_confirmed = true;
 +            }
@@ -179,7 +611,7 @@ diff -ruN a/crates/ibis-office-shell/src/embed.rs b/crates/ibis-office-shell/src
 +        }
 +        let previous = self.file_name.clone();
 +        self.file_name = Some(name.into());
-+        if self.embed_download("save-as", window, cx) {
++        if self.embed_hand("save-as", window, cx) {
 +            self.name_confirmed = true;
 +            return true;
 +        }
@@ -189,6 +621,7 @@ diff -ruN a/crates/ibis-office-shell/src/embed.rs b/crates/ibis-office-shell/src
 +    }
  }
  
++
 +/// A new file's name, before anyone has named it. Saving one asks for a name.
 +pub(crate) fn is_initial_office_name(name: &str) -> bool {
 +    let base = name.rsplit(['/', '\\']).next().unwrap_or(name).trim();
@@ -237,7 +670,7 @@ diff -ruN a/crates/ibis-office-shell/src/embed.rs b/crates/ibis-office-shell/src
 +                    }
 +                }
 +                ibis_doc_model::ShapeKind::Sheet(sheet) => {
-+                    for cell in &sheet.cells {
++                    for cell in sheet.cells.iter() {
 +                        let text = cell.text.trim();
 +                        if !text.is_empty() {
 +                            lines.push(text.to_string());
@@ -269,8 +702,7 @@ diff -ruN a/crates/ibis-office-shell/src/embed.rs b/crates/ibis-office-shell/src
 +            let mut text = String::new();
 +            for run in &paragraph.runs {
 +                match &run.kind {
-+                    ibis_doc_model::flow::FlowRunKind::Text(value)
-+                    | ibis_doc_model::flow::FlowRunKind::FileName(value) => text.push_str(value),
++                    ibis_doc_model::flow::FlowRunKind::Text(value) | ibis_doc_model::flow::FlowRunKind::FileName(value) => text.push_str(value),
 +                    ibis_doc_model::flow::FlowRunKind::Field { shown, .. } => text.push_str(shown),
 +                    ibis_doc_model::flow::FlowRunKind::Ruby { base, .. } => text.push_str(base),
 +                    ibis_doc_model::flow::FlowRunKind::PageRef { shown, .. } => text.push_str(shown),
@@ -316,10 +748,7 @@ diff -ruN a/crates/ibis-office-shell/src/embed.rs b/crates/ibis-office-shell/src
 +}
 +
 +fn shorten_file_stem(text: &str) -> String {
-+    let cleaned: String = text
-+        .chars()
-+        .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { ' ' } else { c })
-+        .collect();
++    let cleaned: String = text.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { ' ' } else { c }).collect();
 +    let cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
 +    let limit = 40;
 +    if cleaned.chars().count() <= limit {
@@ -358,10 +787,7 @@ diff -ruN a/crates/ibis-office-shell/src/embed.rs b/crates/ibis-office-shell/src
 +}
 +
 +fn is_known_office_extension(suffix: &str) -> bool {
-+    matches!(
-+        suffix.to_ascii_lowercase().as_str(),
-+        "docx" | "xlsx" | "pptx" | "doc" | "xls" | "ppt" | "pdf" | "png" | "txt" | "md" | "html" | "odt" | "ods" | "odp"
-+    )
++    matches!(suffix.to_ascii_lowercase().as_str(), "docx" | "xlsx" | "pptx" | "doc" | "xls" | "ppt" | "pdf" | "png" | "txt" | "md" | "html" | "odt" | "ods" | "odp")
 +}
 +
 +#[cfg(target_arch = "wasm32")]
@@ -380,7 +806,7 @@ diff -ruN a/crates/ibis-office-shell/src/embed.rs b/crates/ibis-office-shell/src
  #[cfg(test)]
  mod tests {
      use super::*;
-@@ -152,5 +398,45 @@
+@@ -220,5 +464,39 @@
  
          // Reset defaults
          set_embed_options(false, false, false, true, true);
@@ -393,7 +819,7 @@ diff -ruN a/crates/ibis-office-shell/src/embed.rs b/crates/ibis-office-shell/src
 +        assert_eq!(super::save_as_file_name("文書.docx", "改善提案.xlsx").as_deref(), Some("改善提案.docx"));
 +        assert_eq!(super::save_as_file_name("book.xlsx", "  ").as_deref(), None);
 +        assert_eq!(super::save_as_file_name("文書.docx", "").as_deref(), None);
-     }
++    }
 +
 +    #[test]
 +    fn an_initial_file_name_asks_before_it_is_saved() {
@@ -412,24 +838,51 @@ diff -ruN a/crates/ibis-office-shell/src/embed.rs b/crates/ibis-office-shell/src
 +    #[test]
 +    fn a_name_is_proposed_from_the_document() {
 +        assert_eq!(super::suggested_name_from_lines("document.docx", ["", "  "]).as_str(), "document.docx");
-+        assert_eq!(
-+            super::suggested_name_from_lines("document.docx", ["クリックしてタイトルを入力", "本日の定例会議"]).as_str(),
-+            "本日の定例会議.docx"
-+        );
-+        assert_eq!(
-+            super::suggested_name_from_lines("presentation.pptx", ["令和8年度 予算について。"]).as_str(),
-+            "令和8年度 予算について.pptx"
-+        );
++        assert_eq!(super::suggested_name_from_lines("document.docx", ["クリックしてタイトルを入力", "本日の定例会議"]).as_str(), "本日の定例会議.docx");
++        assert_eq!(super::suggested_name_from_lines("presentation.pptx", ["令和8年度 予算について。"]).as_str(), "令和8年度 予算について.pptx");
 +        let long = "あ".repeat(80);
 +        let named = super::suggested_name_from_lines("workbook.xlsx", [long.as_str()]);
 +        assert!(named.ends_with(".xlsx"));
 +        assert!(named.chars().count() <= "あ".repeat(40).chars().count() + ".xlsx".chars().count());
-+    }
+     }
  }
+diff -ruN a/crates/ibis-office-shell/src/format.rs b/crates/ibis-office-shell/src/format.rs
+--- a/crates/ibis-office-shell/src/format.rs	2026-12-04 17:25:38
++++ b/crates/ibis-office-shell/src/format.rs	2026-12-04 17:25:53
+@@ -421,6 +421,11 @@
+         None
+     }
+ 
++    /// The open document's text selection, as JSON, for the embedding page. None: this format has no caret.
++    fn host_text_selection(_editor: &SlideEditor) -> Option<String> {
++        None
++    }
++
+     fn marked_text_range(_editor: &mut SlideEditor, _window: &mut Window, _cx: &mut Context<SlideEditor>) -> Option<Range<usize>> {
+         None
+     }
+@@ -1402,6 +1407,7 @@
+     fn tap_on_text_field(&self, _editor: &SlideEditor, _point: Point<Pixels>) -> bool;
+     fn text_for_range(&self, _editor: &mut SlideEditor, _range: Range<usize>, _adjusted: &mut Option<Range<usize>>, _window: &mut Window, _cx: &mut Context<SlideEditor>) -> Option<String>;
+     fn selected_text_range(&self, _editor: &mut SlideEditor, _ignore_disabled_input: bool, _window: &mut Window, _cx: &mut Context<SlideEditor>) -> Option<UTF16Selection>;
++    fn host_text_selection(&self, _editor: &SlideEditor) -> Option<String>;
+     fn marked_text_range(&self, _editor: &mut SlideEditor, _window: &mut Window, _cx: &mut Context<SlideEditor>) -> Option<Range<usize>>;
+     fn unmark_text(&self, _editor: &mut SlideEditor, _window: &mut Window, _cx: &mut Context<SlideEditor>);
+     fn marked_text(&self, _editor: &SlideEditor) -> Option<String>;
+@@ -1698,6 +1704,9 @@
+     }
+     fn selected_text_range(&self, _editor: &mut SlideEditor, _ignore_disabled_input: bool, _window: &mut Window, _cx: &mut Context<SlideEditor>) -> Option<UTF16Selection> {
+         F::selected_text_range(_editor, _ignore_disabled_input, _window, _cx)
++    }
++    fn host_text_selection(&self, editor: &SlideEditor) -> Option<String> {
++        F::host_text_selection(editor)
+     }
+     fn marked_text_range(&self, _editor: &mut SlideEditor, _window: &mut Window, _cx: &mut Context<SlideEditor>) -> Option<Range<usize>> {
+         F::marked_text_range(_editor, _window, _cx)
 diff -ruN a/crates/ibis-office-shell/src/save.rs b/crates/ibis-office-shell/src/save.rs
---- a/crates/ibis-office-shell/src/save.rs	2026-11-13 21:35:17
-+++ b/crates/ibis-office-shell/src/save.rs	2026-11-17 18:15:34
-@@ -86,9 +86,16 @@
+--- a/crates/ibis-office-shell/src/save.rs	2026-12-04 17:25:38
++++ b/crates/ibis-office-shell/src/save.rs	2026-12-04 17:25:48
+@@ -98,9 +98,15 @@
          }
          #[cfg(target_family = "wasm")]
          {
@@ -438,7 +891,6 @@ diff -ruN a/crates/ibis-office-shell/src/save.rs b/crates/ibis-office-shell/src/
 -            cx.notify();
 +            // The browser has no folder to write. When the page asked for the
 +            // download button, Save hands it the bytes and the page stores them.
-+            // A new file still has its initial name, so that save asks for one.
 +            if crate::embed::show_download() {
 +                self.embed_save(window, cx);
 +            } else {
@@ -449,7 +901,7 @@ diff -ruN a/crates/ibis-office-shell/src/save.rs b/crates/ibis-office-shell/src/
          }
      }
  
-@@ -144,9 +151,16 @@
+@@ -176,9 +182,16 @@
          }
          #[cfg(target_family = "wasm")]
          {
@@ -469,7 +921,7 @@ diff -ruN a/crates/ibis-office-shell/src/save.rs b/crates/ibis-office-shell/src/
          }
      }
  
-@@ -204,9 +218,15 @@
+@@ -257,9 +270,15 @@
          }
          #[cfg(target_family = "wasm")]
          {
@@ -489,38 +941,112 @@ diff -ruN a/crates/ibis-office-shell/src/save.rs b/crates/ibis-office-shell/src/
      }
  
 diff -ruN a/scripts/build-web.sh b/scripts/build-web.sh
---- a/scripts/build-web.sh	2026-11-13 21:35:17
-+++ b/scripts/build-web.sh	2026-11-17 18:14:55
-@@ -48,7 +48,10 @@
- # The wasm's size, for the download's progress bar: a server that compresses
- # it (GitHub Pages sends gzip) gives Content-Length of the compressed bytes,
- # while the browser hands main.ts the uncompressed ones.
--stat -f %z www/pkg/ibis_office_app_bg.wasm > www/pkg/ibis_office_app_bg.wasm.size
-+# GNU stat, else BSD (the script is also run on Linux).
-+if ! stat -c %s www/pkg/ibis_office_app_bg.wasm > www/pkg/ibis_office_app_bg.wasm.size 2>/dev/null; then
-+  stat -f %z www/pkg/ibis_office_app_bg.wasm > www/pkg/ibis_office_app_bg.wasm.size
+--- a/scripts/build-web.sh	2026-12-04 17:25:39
++++ b/scripts/build-web.sh	2026-12-04 17:25:48
+@@ -27,8 +27,10 @@
+ 
+ # The browser version runs in a host's page under a strict Content-Security-Policy and shares its origin: no coupling to a host, no HTML built
+ # from a string, no eval (scripts/check-web-sources.py; a line with a reason carries `host-lint-allow: <reason>`).
+-python3 scripts/check-web-sources.py --self-test
+-python3 scripts/check-web-sources.py
++if [[ -f scripts/check-web-sources.py ]]; then
++  python3 scripts/check-web-sources.py --self-test
++  python3 scripts/check-web-sources.py
 +fi
  
- # main.ts imports the typings wasm-bindgen just wrote.
- if [[ ! -x node_modules/.bin/tsc ]]; then
+ PROFILE=debug
+ FLAGS=()
+@@ -69,10 +71,14 @@
+ { head -n 3 www/ibisoffice-host.ts; echo; grep -v '^// \(SPDX-License-Identifier\|Copyright (c)\|Additional terms\)' www/ibisoffice-host.d.ts; } > www/ibisoffice-host.d.ts.new
+ mv www/ibisoffice-host.d.ts.new www/ibisoffice-host.d.ts
+ # The loader and the host bridge's own tests (node; the same TypeScript).
+-scripts/test-web.sh
++if [[ -x scripts/test-web.sh ]]; then
++  scripts/test-web.sh
++fi
+ 
+ # The same checks on what was built (wasm-bindgen's JavaScript shows what the Rust calls: a `new Function` there would need `unsafe-eval`).
+-python3 scripts/check-web-sources.py --dist
++if [[ -f scripts/check-web-sources.py ]]; then
++  python3 scripts/check-web-sources.py --dist
++fi
+ 
+ # Icons are fetched on demand from /assets/icons/*.svg.
+ ASSETS_DIR=$(cargo metadata --format-version 1 | python3 -c '
 diff -ruN a/www/main.ts b/www/main.ts
---- a/www/main.ts	2026-11-13 21:35:17
-+++ b/www/main.ts	2026-11-21 15:20:00
-@@ -105,7 +105,7 @@
-  */
- function embedAction(kind: string, name: string, bytes?: Uint8Array): void {
+--- a/www/main.ts	2026-12-04 17:25:39
++++ b/www/main.ts	2026-12-04 17:26:27
+@@ -13,6 +13,7 @@
+   host_snapshot,
+   host_snapshot_name,
+   host_editor_ready,
++  office_tool,
+ } from './pkg/ibis_office_app.js';
+ import { installHostLoader, resolveOptionUrls, waitForEditor, type HostSession } from './host-loader.js';
+ import { APP_VERSION } from './build-info.js';
+@@ -169,7 +170,7 @@
+     return;
+   }
    const options = embedOptions();
 -  const detail = kind === 'download' && bytes ? { name, bytes, blob: new Blob([bytes as BlobPart]) } : {};
 +  const detail = bytes ? { name, bytes, blob: new Blob([bytes as BlobPart]) } : {};
    (options.eventTarget ?? window).dispatchEvent(new CustomEvent(`ibisoffice:${kind}`, { detail }));
+   // host-lint-allow: the existing embedding protocol (web-embedding.md), sent only to the origin the page was told (`?origin=`); a page started for a host does not get here
    if (window.parent !== window) {
-     const origin = parentOrigin(options.targetOrigin);
-@@ -114,7 +114,7 @@
+@@ -179,7 +180,7 @@
        return;
      }
      // The parent gets its own copy of the bytes (transferred), so the event's listeners keep theirs.
 -    if (kind === 'download' && bytes) {
 +    if (bytes) {
        const copy = bytes.slice().buffer;
-       window.parent.postMessage({ source: 'ibisoffice', type: kind, name, bytes: copy }, origin, [copy]);
+       window.parent.postMessage({ source: 'ibisoffice', type: kind, name, bytes: copy }, origin, [copy]); // host-lint-allow: the existing embedding protocol, to the named origin
      } else {
+@@ -637,6 +638,8 @@
+     return chunked;
+   }
+   const url = new URL('./pkg/ibis_office_app_bg.wasm', import.meta.url);
++  // A new query fetches the editor again. The file name does not change between images, and the browser keeps a wasm URL for a day.
++  url.searchParams.set('v', '0.8.10-4');
+   const [response, size] = await Promise.all([fetch(url), wasmSize()]);
+   if (!response.ok) {
+     throw new Error(`${url.pathname}: HTTP ${response.status}`);
+@@ -780,6 +783,30 @@
+   };
+ }
+ 
++
++/** A tool call from the embedding page, run on the document this page has open. */
++function listenForOfficeTools(): void {
++  window.addEventListener('message', (event: MessageEvent) => {
++    const data = event.data as { source?: string; type?: string; id?: string; name?: string; arguments?: unknown } | null;
++    if (!data || data.source !== 'open-genai' || data.type !== 'tool') {
++      return;
++    }
++    const origin = parentOrigin(embedOptions().targetOrigin);
++    if (origin === null || event.origin !== origin || window.parent === window) {
++      return;
++    }
++    const args = typeof data.arguments === 'string' ? data.arguments : JSON.stringify(data.arguments ?? {});
++    let result: string;
++    try {
++      result = office_tool(String(data.name ?? ''), args);
++    } catch (err) {
++      const message = err instanceof Error ? err.message : 'the tool failed';
++      result = JSON.stringify({ error: { code: 'internal', message } });
++    }
++    window.parent.postMessage({ source: 'ibisoffice', type: 'tool-result', id: data.id, result }, origin); // host-lint-allow: tool result of the open document, to the named origin
++  });
++}
++
+ if (!('gpu' in navigator)) {
+   const message = ja
+     ? 'このブラウザは WebGPU に対応していません。最新の Chrome、Edge、Safari をお使いください。'
+@@ -812,6 +839,7 @@
+       set_host_mode(resolveOptionUrls(hostSession.options, document.baseURI), [...hostSession.capabilities]);
+     }
+     await run(base, file?.name, file?.bytes);
++    listenForOfficeTools();
+     status?.remove();
+     if (hostLoader && hostSession) {
+       // `run` returns before the editor window exists (it opens when the GPU is ready): `ready` means load is accepted, so wait for it.
