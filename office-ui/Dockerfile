@@ -1,6 +1,6 @@
 # ibisOffice ブラウザー版（AGPL-3.0-only）。配布物はこのリポジトリに置かない。
 # タグのソースを SHA-256 で照合し、保存と、開いている文書へのツール呼び出しの差分を当ててからビルドする。
-# 差分は patches/keep-opened-source.patch。対応するソースはタグ v<版> とその差分。
+# 対応するソースはタグ v<版> と、このディレクトリの patches/・fonts/。
 # https://github.com/ibisjp/ibis-office/blob/v0.8.10/docs/web-embedding-ja.md
 
 FROM node:22-bookworm AS build
@@ -50,6 +50,22 @@ RUN curl -fsSL -o source.tar.gz \
  && test -f www/main.js \
  && test -f www/license.md \
  && test -f www/pkg/ibis_office_app_bg.wasm
+
+# フォント配信だけの変更で WASM を作り直さないよう、Web の一覧は後から組み込む。
+WORKDIR /src/ibis-office-${IBIS_OFFICE_VERSION}
+COPY patches/local-font-list.patch /tmp/local-font-list.patch
+COPY fonts/font-list.ts www/open-genai-font-list.ts
+COPY fonts/font-list.txt www/font-list.txt
+RUN patch -p1 < /tmp/local-font-list.patch \
+ && node_modules/.bin/tsc -p www \
+ && mkdir -p www/fonts \
+ && noto=https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c \
+ && curl -fsSL --retry 3 "$noto/Sans/OTF/Korean/NotoSansCJKkr-Regular.otf" -o www/fonts/NotoSansCJKkr-Regular.otf \
+ && curl -fsSL --retry 3 "$noto/Serif/OTF/Korean/NotoSerifCJKkr-Regular.otf" -o www/fonts/NotoSerifCJKkr-Regular.otf \
+ && curl -fsSL --retry 3 "$noto/Sans/LICENSE" -o www/fonts/OFL.txt \
+ && node -e 'const fs = require("node:fs"); for (const line of fs.readFileSync("www/font-list.txt", "utf8").split("\n")) { if (!line || line.startsWith("#")) continue; const {url, sha256} = JSON.parse(line); if (url.startsWith("fonts/")) console.log(`${sha256}  www/${url}`); }' > /tmp/office-fonts.sha256 \
+ && echo '6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2  www/fonts/OFL.txt' >> /tmp/office-fonts.sha256 \
+ && sha256sum -c /tmp/office-fonts.sha256
 
 FROM nginx:1.30.7-alpine
 ARG IBIS_OFFICE_VERSION=0.8.10
