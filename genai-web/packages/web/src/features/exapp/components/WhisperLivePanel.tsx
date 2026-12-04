@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useSWRConfig } from 'swr';
 import { unstable_serialize } from 'swr/infinite';
 import { Button } from '@/components/ui/dads/Button';
@@ -14,7 +14,12 @@ import { createHttpWhisperSocket, type HttpWhisperSocket } from '../httpWhisperS
 import { whisperLiveUrl } from '../whisperLiveUrl';
 import { micStartError } from '../whisperMicError';
 import { pcmBase64FromFloat } from '../whisperPcm';
-import { applyLiveMessage, type LiveTurn, liveTranscript } from '../whisperTranscript';
+import {
+  applyLiveMessage,
+  type LiveTurn,
+  liveTranscript,
+  transcriptFollowsBottom,
+} from '../whisperTranscript';
 
 type Props = {
   teamId: string;
@@ -63,6 +68,9 @@ export const WhisperLivePanel = (props: Props) => {
   const speakingRef = useRef(false);
   const silenceMsRef = useRef(0);
   const turnMsRef = useRef(0);
+  const transcriptRef = useRef<HTMLPreElement>(null);
+  // 最下部付近にいるときだけ新しい発話へ追従する。上に戻して読み返している間は止める。
+  const stickToBottomRef = useRef(true);
 
   useEffect(() => {
     let cancelled = false;
@@ -172,6 +180,7 @@ export const WhisperLivePanel = (props: Props) => {
 
   const start = async () => {
     stoppedRef.current = false;
+    stickToBottomRef.current = true;
     setError('');
     setTurns([]);
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
@@ -330,11 +339,31 @@ export const WhisperLivePanel = (props: Props) => {
     }, 8000);
   };
 
+  const transcript = liveTranscript(turns);
+
+  useLayoutEffect(() => {
+    const el = transcriptRef.current;
+    if (!el || el.clientHeight === 0 || !stickToBottomRef.current) {
+      return;
+    }
+    el.scrollTop = el.scrollHeight;
+  }, [transcript]);
+
   if (enabled === false || (enabled === null && !shown)) {
     return null;
   }
 
-  const transcript = liveTranscript(turns);
+  const onTranscriptScroll = () => {
+    const el = transcriptRef.current;
+    if (!el || el.clientHeight === 0) {
+      return;
+    }
+    stickToBottomRef.current = transcriptFollowsBottom(
+      el.scrollHeight,
+      el.scrollTop,
+      el.clientHeight,
+    );
+  };
 
   return (
     <section
@@ -377,8 +406,18 @@ export const WhisperLivePanel = (props: Props) => {
         {error ? <ErrorText>{error}</ErrorText> : null}
       </div>
       <pre
+        ref={transcriptRef}
+        role='log'
         aria-live='polite'
-        className='min-h-24 flex-1 border border-solid-gray-420 bg-solid-gray-50 px-3 py-2 text-std-16N-170 whitespace-pre-wrap wrap-break-word'
+        aria-label='文字起こし'
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: 画面全体はスクロールしないため、この欄へフォーカスしてキーボードで読む
+        tabIndex={0}
+        onScroll={onTranscriptScroll}
+        className={
+          embedded
+            ? 'min-h-0 flex-1 overflow-y-auto overscroll-contain border border-solid-gray-420 bg-solid-gray-50 px-3 py-2 text-std-16N-170 whitespace-pre-wrap wrap-break-word'
+            : 'max-h-80 min-h-24 overflow-y-auto overscroll-contain border border-solid-gray-420 bg-solid-gray-50 px-3 py-2 text-std-16N-170 whitespace-pre-wrap wrap-break-word'
+        }
       >
         {transcript ||
           (active ? '話し始めると、ここに文字が出ます。' : 'まだ文字起こしはありません。')}
