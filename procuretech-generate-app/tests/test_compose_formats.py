@@ -272,18 +272,36 @@ def test_compose_pptx_without_llm_uses_deterministic_path():
         assert zf.read("文書.pptx")[:2] == b"PK"
 
 
-def test_markdown_to_docx_uses_dads():
-    pytest.importorskip("docx")
-    from app.dads import ACCENT, DOCX_FONT, hex_of
+def test_markdown_to_docx_has_no_decorative_borders_and_keeps_type_sizes():
+    docx = pytest.importorskip("docx")
+    from docx.oxml import parse_xml
+    from docx.shared import Pt
 
-    data = markdown_to_docx("文書", SECTIONS, {})
-    assert data[:2] == b"PK"
+    sections = [{"content": "# 大見出し\n## 中見出し\n### 小見出し\n#### 項目\n本文\n\n> 引用\n\n---"}]
+    data = markdown_to_docx("文書", sections)
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
-        styles = zf.read("word/styles.xml").decode("utf-8")
-        header = zf.read("word/header1.xml").decode("utf-8")
-    # docx は置換回避のためプリインストールの游ゴシックを使う（HTML/PPTX は Noto）。
-    assert DOCX_FONT in styles
-    assert hex_of(ACCENT) in header
+        assert not any(name.startswith("word/header") for name in zf.namelist())
+        for path in ("word/styles.xml", "word/stylesWithEffects.xml"):
+            styles = parse_xml(zf.read(path))
+            for name in ("Title", "Heading1"):
+                assert not styles.xpath(f'./w:style[@w:styleId="{name}"]/w:pPr/w:pBdr')
+        body = parse_xml(zf.read("word/document.xml"))
+        # 原稿に明示された水平線は残し、引用にテーマ由来の罫線を足さない。
+        assert len(body.xpath(".//w:pBdr/w:bottom")) == 1
+        assert not body.xpath(".//w:pBdr/w:left")
+        footer = parse_xml(zf.read("word/footer1.xml"))
+        assert footer.xpath(".//w:instrText")[0].text.strip() == "PAGE"
+
+    document = docx.Document(io.BytesIO(data))
+    for name, size in (
+        ("Title", 22), ("Heading 1", 18), ("Heading 2", 15),
+        ("Heading 3", 13.5), ("Heading 4", 13), ("Normal", 12),
+    ):
+        assert document.styles[name].font.size == Pt(size)
+        assert document.styles[name].font.name == "游ゴシック"
+    quote = next(p for p in document.paragraphs if p.text == "引用")
+    assert quote.runs[0].italic is True
+    assert quote.runs[0].font.size == Pt(12)
 
 
 def test_markdown_to_docx_renders_gfm_table():
@@ -342,7 +360,10 @@ def test_markdown_to_docx_inline_lists_and_quote():
 
 
 def test_pptx_without_plan_keeps_each_heading(monkeypatch):
-    pytest.importorskip("pptx")
+    pptx = pytest.importorskip("pptx")
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+    from pptx.util import Pt
+
     from app import main as gen_main
 
     def boom(*_args, **_kwargs):
@@ -356,8 +377,15 @@ def test_pptx_without_plan_keeps_each_heading(monkeypatch):
         {},
         plan=False,
     )
-    assert data[:2] == b"PK"
-    with zipfile.ZipFile(io.BytesIO(data)) as package:
-        xml = package.read("ppt/slides/slide2.xml").decode("utf-8")
-    assert "背景" in xml
-    assert "紙の申請が残っている" in xml
+    cover, content = pptx.Presentation(io.BytesIO(data)).slides
+    assert all(shape.shape_type == MSO_SHAPE_TYPE.TEXT_BOX for slide in (cover, content) for shape in slide.shapes)
+    for slide, expected in (
+        (cover, {"確認": 36}),
+        (content, {"背景": 24, "•   紙の申請が残っている": 16, "2 / 2": 10}),
+    ):
+        assert {
+            run.text: run.font.size
+            for shape in slide.shapes
+            for paragraph in shape.text_frame.paragraphs
+            for run in paragraph.runs
+        } == {text: Pt(size) for text, size in expected.items()}

@@ -18,14 +18,12 @@ from app.dads import (
     FONT_MONO,
     INK,
     MUTED,
-    ON_ACCENT,
     PAPER,
     RULE,
     SURFACE,
     apply_docx_theme,
     bottom_border,
     hex_of,
-    left_border,
     set_cell_borders,
     set_table_full_width,
     shade_cell,
@@ -582,15 +580,11 @@ def markdown_to_html(
     return doc.encode("utf-8")
 
 
-# PPTX は dads のトークンをそのまま使う（docx / html と揃える）。
+# 見出し分割の PPTX は白地と無彩色の文字で出力する。
 _PPTX_INK = INK
 _PPTX_BODY = BODY
 _PPTX_MUTED = MUTED
-_PPTX_RULE = RULE
 _PPTX_PAPER = PAPER
-_PPTX_SURFACE = SURFACE
-_PPTX_ACCENT = ACCENT
-_PPTX_ON_ACCENT = ON_ACCENT
 _PPTX_FONT = FONT
 
 
@@ -598,16 +592,6 @@ def _rgb(rgb: tuple[int, int, int]) -> Any:
     from pptx.dml.color import RGBColor
 
     return RGBColor(*rgb)
-
-
-def _no_line(shape: Any) -> None:
-    shape.line.fill.background()
-
-
-def _solid(shape: Any, rgb: tuple[int, int, int]) -> None:
-    shape.fill.solid()
-    shape.fill.fore_color.rgb = _rgb(rgb)
-    _no_line(shape)
 
 
 def _set_run_font(
@@ -639,14 +623,6 @@ def _fill_slide(slide: Any, rgb: tuple[int, int, int]) -> None:
     fill.fore_color.rgb = _rgb(rgb)
 
 
-def _add_rect(slide: Any, left: Any, top: Any, width: Any, height: Any, rgb: tuple[int, int, int]) -> Any:
-    from pptx.enum.shapes import MSO_SHAPE
-
-    shape = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, left, top, width, height)
-    _solid(shape, rgb)
-    return shape
-
-
 def _style_paragraph(
     paragraph: Any,
     text: str,
@@ -670,34 +646,25 @@ def _style_paragraph(
 
 
 def _add_title_slide(prs: Any, title: str) -> None:
-    """表紙。DADS の Blue 900 ヘッダー＋白地。装飾色は使わない。"""
-    from pptx.util import Emu, Inches, Pt
+    """白地の表紙。"""
+    from pptx.util import Inches, Pt
 
     blank = prs.slide_layouts[6]
     slide = prs.slides.add_slide(blank)
     _fill_slide(slide, _PPTX_PAPER)
-    _add_rect(slide, Inches(0), Inches(0), prs.slide_width, Inches(1.05), _PPTX_ACCENT)
-    label = slide.shapes.add_textbox(Inches(0.7), Inches(0.32), Inches(12.0), Inches(0.45))
-    _style_paragraph(label.text_frame.paragraphs[0], "資料", size=Pt(14), color=_PPTX_ON_ACCENT, bold=True)
 
     box = slide.shapes.add_textbox(Inches(0.7), Inches(2.35), Inches(12.0), Inches(2.4))
     box.text_frame.word_wrap = True
     _style_paragraph(box.text_frame.paragraphs[0], title, size=Pt(36), color=_PPTX_INK, bold=True)
-    _add_rect(slide, Inches(0.7), Inches(5.0), Inches(3.2), Inches(0.04), _PPTX_ACCENT)
-    _add_rect(
-        slide, Inches(0), Emu(prs.slide_height - Inches(0.28)), prs.slide_width, Inches(0.28), _PPTX_SURFACE
-    )
 
 
-def _add_content_chrome(slide: Any, prs: Any, title: str) -> None:
+def _add_content_title(slide: Any, title: str) -> None:
     from pptx.util import Inches, Pt
 
     _fill_slide(slide, _PPTX_PAPER)
-    _add_rect(slide, Inches(0), Inches(0), prs.slide_width, Inches(0.08), _PPTX_ACCENT)
     box = slide.shapes.add_textbox(Inches(0.7), Inches(0.28), Inches(12.0), Inches(0.85))
     box.text_frame.word_wrap = True
     _style_paragraph(box.text_frame.paragraphs[0], title, size=Pt(24), color=_PPTX_INK, bold=True)
-    _add_rect(slide, Inches(0.7), Inches(1.16), Inches(11.9), Inches(0.012), _PPTX_RULE)
 
 
 def _add_slide_footers(prs: Any) -> None:
@@ -708,14 +675,6 @@ def _add_slide_footers(prs: Any) -> None:
     for i, slide in enumerate(prs.slides, start=1):
         if i == 1:
             continue
-        _add_rect(
-            slide,
-            Inches(0.7),
-            Emu(prs.slide_height - Inches(0.42)),
-            Inches(11.9),
-            Inches(0.01),
-            _PPTX_RULE,
-        )
         box = slide.shapes.add_textbox(
             Inches(11.4), Emu(prs.slide_height - Inches(0.38)), Inches(1.3), Inches(0.3)
         )
@@ -802,7 +761,7 @@ def markdown_to_pptx(
         flush_table()
         flush_notes()  # 直前スライドの原文をノートへ
         slide = prs.slides.add_slide(blank)
-        _add_content_chrome(slide, prs, title)
+        _add_content_title(slide, title)
         text_flushed = False
         note_heading = title
         note_buf = []
@@ -1137,7 +1096,6 @@ def markdown_to_docx(
         if qm:
             para = doc.add_paragraph()
             para.paragraph_format.left_indent = Cm(0.4)
-            left_border(para)
             _add_inline_runs(para, qm.group(1), assets, size=Pt(12), color=MUTED)
             for run in para.runs:
                 run.italic = True
