@@ -79,6 +79,7 @@ deletion-report-*.txt
 !/docs/ssh.md
 !/docs/browser.md
 !/docs/ledger.md
+!/docs/open-data.md
 !/docs/lms.md
 !/docs/worldmonitor.md
 !/docs/shimen.md

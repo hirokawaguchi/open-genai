@@ -1,0 +1,9 @@
+fastapi>=0.116,<1
+uvicorn>=0.34,<1
+httpx>=0.28,<1
+pydantic>=2.11,<3
+duckdb>=1.4,<2
+openpyxl>=3.1.5,<4
+defusedxml>=0.7,<1
+# Harunobu v0.3.0。UI・外部 AI の追加依存は入れない。
+harunobu @ https://github.com/digital-go-jp/machine_readability_rule/archive/bf1ae3fd587528cd4390454cb2d9e3dccab86e1e.tar.gz
