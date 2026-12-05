@@ -252,10 +252,12 @@ export const OfficeCopilot = ({
   appId,
   iframeRef,
   documentRevision = 0,
+  onRowDeleted,
 }: {
   appId: OfficeAppId;
   iframeRef: RefObject<HTMLIFrameElement | null>;
   documentRevision?: number;
+  onRowDeleted?: (rowId: string) => void;
 }) => {
   const [pane, setPane] = useState<Pane | null>('chat');
   const [webSearchOn, setWebSearchOn] = useState(false);
@@ -614,7 +616,7 @@ export const OfficeCopilot = ({
       </form>
       </>
       ) : null}
-      {pane === 'ledger' ? <LedgerPane appId={appId} /> : null}
+      {pane === 'ledger' ? <LedgerPane appId={appId} onRowDeleted={onRowDeleted} /> : null}
       {pane === 'image' ? <PicturePane appId={appId} iframeRef={iframeRef} /> : null}
       {pane === 'diagram' ? <DiagramPane appId={appId} iframeRef={iframeRef} /> : null}
         </section>

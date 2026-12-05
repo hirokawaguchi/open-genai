@@ -7,7 +7,8 @@ const KEY = 'picked';
 
 export type StagedOfficeFile = { name: string; bytes: Uint8Array };
 
-const lastKey = (appId: OfficeAppId) => `last:${appId}`;
+// 旧 last:* には台帳のファイルも混在し、削除の照合に必要な行IDがないため復元しない。
+const lastKey = (appId: OfficeAppId) => `last-local:${appId}`;
 
 const openDb = (): Promise<IDBDatabase> =>
   new Promise((resolve, reject) => {
@@ -24,7 +25,7 @@ const openDb = (): Promise<IDBDatabase> =>
 /**
  * オフィスへ渡すファイルを IndexedDB に置く。
  * エディタ側が `?local=1` で開くと、iframe が `picked` を読んで削除する。
- * appId を渡すと、同じアプリへ戻ったとき用に控えも残す。
+ * 台帳を経由しない手渡しだけ appId を渡し、同じアプリへ戻ったとき用の控えを残す。
  */
 export const stageOfficeFile = async (
   name: string,
@@ -60,6 +61,20 @@ export const readRememberedOfficeFile = async (
       return null;
     }
     return value;
+  } finally {
+    db.close();
+  }
+};
+
+export const forgetRememberedOfficeFile = async (appId: OfficeAppId): Promise<void> => {
+  const db = await openDb();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE, 'readwrite');
+      tx.objectStore(STORE).delete(lastKey(appId));
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error ?? new Error('控えを消せません'));
+    });
   } finally {
     db.close();
   }
