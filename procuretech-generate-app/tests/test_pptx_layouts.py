@@ -32,7 +32,45 @@ def test_each_layout_renders(layout: str):
         ]
     }
     data = render_deck(validate_deck(deck) or deck, {})
-    assert data[:2] == b"PK"
+    with zipfile.ZipFile(io.BytesIO(data)) as package:
+        # スライドの装飾や文字色に青を使わない。グラフの系列色は別パート。
+        for path in ("ppt/slides/slide1.xml", "ppt/slides/slide2.xml"):
+            assert b'val="0017C1"' not in package.read(path)
+
+
+def test_planned_pptx_keeps_type_sizes_without_decorative_shapes():
+    from pptx import Presentation
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+    from pptx.util import Pt
+
+    deck = {
+        "slides": [
+            {"type": "cover", "title": "表紙"},
+            {"type": "section", "title": "章"},
+            {
+                "type": "content",
+                "title": "要点",
+                "layout": "fullwidth-points",
+                "content": {"points": ["本文"]},
+            },
+            {"type": "ending", "title": "まとめ"},
+        ]
+    }
+    slides = Presentation(io.BytesIO(render_deck(deck))).slides
+    expected_sizes = (
+        {"表紙": 44},
+        {"章": 32, "2 / 4": 14},
+        {"要点": 36, "本文": 22, "3 / 4": 14},
+        {"まとめ": 36, "4 / 4": 14},
+    )
+    for slide, expected in zip(slides, expected_sizes, strict=True):
+        assert all(shape.shape_type == MSO_SHAPE_TYPE.TEXT_BOX for shape in slide.shapes)
+        assert {
+            run.text: run.font.size
+            for shape in slide.shapes
+            for paragraph in shape.text_frame.paragraphs
+            for run in paragraph.runs
+        } == {text: Pt(size) for text, size in expected.items()}
 
 
 def test_unknown_layout_falls_back():
@@ -776,8 +814,8 @@ def test_slide_tokens_meet_contrast():
         ERROR_SURFACE,
         INK,
         PAPER,
+        PPTX_HIGHLIGHT_SURFACE,
         PPTX_MUTED,
-        PRIMARY_SURFACE,
         SUCCESS,
         SUCCESS_SURFACE,
         SURFACE,
@@ -792,7 +830,7 @@ def test_slide_tokens_meet_contrast():
     assert contrast_ok(PPTX_MUTED, PAPER)
     assert contrast_ok(ACCENT, PAPER)
     assert contrast_ok(INK, SURFACE)
-    assert contrast_ok(INK, PRIMARY_SURFACE)
+    assert contrast_ok(INK, PPTX_HIGHLIGHT_SURFACE)
     assert contrast_ok(SUCCESS, SUCCESS_SURFACE)
     assert contrast_ok(ERROR, ERROR_SURFACE)
     assert contrast_ok(WARNING, WARNING_SURFACE)

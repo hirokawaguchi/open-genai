@@ -1031,7 +1031,7 @@ _FREEFORM_GUIDE = (
     "image(assets の相対パス, image)。\n"
     "style: tone∈{ink,body,muted,accent}, size∈{small,body,head,title,metric}, bold(bool), "
     "align∈{left,center,right}, fill∈{none,surface,accent}。\n"
-    "配色は DADS のトークンのみ（任意色・角丸は使わない）。原文にある事実だけを使い、"
+    "配色は無彩色のトークンのみ（任意色・角丸・飾りの帯は使わない）。原文にある事実だけを使い、"
     "新しい数値・固有名を作らない。"
     "スライド題名はヘッダーに既にあるので、同じ文言の heading は置かない。"
     "KPI は短い数値（50%、3件）だけ。文書番号・日付・固有名は table か bullets。"

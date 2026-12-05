@@ -1,4 +1,4 @@
-"""deck JSON を DADS トークンで描く決定論レンダラ（python-pptx）。"""
+"""deck JSON を編集可能なスライドへ変換する決定論レンダラ（python-pptx）。"""
 
 from __future__ import annotations
 
@@ -6,17 +6,14 @@ import io
 from typing import Any, Callable
 
 from app.dads import (
-    ACCENT,
     BODY,
     FONT,
     INK,
-    ON_ACCENT,
     PAPER,
     PPTX_FRAME,
+    PPTX_HIGHLIGHT_SURFACE,
     PPTX_MUTED,
     PPTX_TYPE,
-    PRIMARY_SURFACE,
-    RULE,
     RULE_MEANINGFUL,
     SERIES,
     SURFACE,
@@ -218,11 +215,10 @@ def _card(
     from pptx.util import Inches, Pt
 
     _rect(slide, left, top, width, height, SURFACE)
-    _rect(slide, left, top, Inches(0.08), height, ACCENT)
     title_left = left + Inches(0.22)
     title_width = width - Inches(0.35)
     if index is not None:
-        _oval(slide, left + Inches(0.18), top + Inches(0.16), Inches(0.32), Inches(0.32), ACCENT)
+        _oval(slide, left + Inches(0.18), top + Inches(0.16), Inches(0.32), Inches(0.32), INK)
         _textbox(
             slide,
             left + Inches(0.18),
@@ -231,7 +227,7 @@ def _card(
             Inches(0.32),
             str(index),
             size=Pt(11),
-            color=ON_ACCENT,
+            color=PAPER,
             bold=True,
             align=PP_ALIGN.CENTER,
         )
@@ -269,7 +265,6 @@ def _add_title_slide(prs: Any, title: str, subtitle: str = "") -> Any:
     _fill_slide(slide)
     left = Inches(PPTX_FRAME["left"])
     width = Inches(pptx_content_width())
-    # Web ヘッダー帯は置かない。大きな題名＋短い副題＋短い強調罫。
     box = slide.shapes.add_textbox(left, Inches(2.1), width, Inches(2.2))
     box.text_frame.word_wrap = True
     _style_p(box.text_frame.paragraphs[0], title, size=Pt(PPTX_TYPE["cover"]), color=INK, bold=True)
@@ -284,7 +279,6 @@ def _add_title_slide(prs: Any, title: str, subtitle: str = "") -> Any:
             size=Pt(PPTX_TYPE["subhead"]),
             color=PPTX_MUTED,
         )
-    _rect(slide, left, Inches(5.5), Inches(PPTX_FRAME["rule_width"]), Inches(PPTX_FRAME["rule_height"]), ACCENT)
     return slide
 
 
@@ -293,7 +287,6 @@ def _add_section_slide(prs: Any, title: str) -> Any:
 
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     _fill_slide(slide)
-    _rect(slide, Inches(0), Inches(0), Inches(0.16), prs.slide_height, ACCENT)
     _textbox(slide, Inches(0.9), Inches(2.8), Inches(11.5), Inches(1.6), title, size=Pt(32), color=INK, bold=True)
     return slide
 
@@ -303,7 +296,6 @@ def _add_ending_slide(prs: Any, title: str, subtitle: str = "") -> Any:
 
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     _fill_slide(slide)
-    _rect(slide, Inches(0), Inches(0), prs.slide_width, Inches(0.16), ACCENT)
     _textbox(
         slide,
         Inches(PPTX_FRAME["left"]),
@@ -329,7 +321,7 @@ def _add_ending_slide(prs: Any, title: str, subtitle: str = "") -> Any:
     return slide
 
 
-def _add_content_chrome(slide: Any, prs: Any, title: str) -> None:
+def _add_content_title(slide: Any, title: str) -> None:
     from pptx.util import Inches, Pt
 
     _fill_slide(slide)
@@ -346,8 +338,6 @@ def _add_content_chrome(slide: Any, prs: Any, title: str) -> None:
         color=INK,
         bold=True,
     )
-    rule_top = PPTX_FRAME["content_top"] - 0.28
-    _rect(slide, left, Inches(rule_top), Inches(PPTX_FRAME["rule_width"]), Inches(PPTX_FRAME["rule_height"]), ACCENT)
 
 
 def _add_source(slide: Any, prs: Any, source: str) -> None:
@@ -377,14 +367,6 @@ def _add_footers(prs: Any) -> None:
     for i, slide in enumerate(prs.slides, start=1):
         if i == 1:
             continue
-        _rect(
-            slide,
-            Inches(PPTX_FRAME["left"]),
-            Inches(PPTX_FRAME["footer_top"] - 0.08),
-            Inches(pptx_content_width()),
-            Inches(0.01),
-            RULE,
-        )
         box = slide.shapes.add_textbox(
             Inches(page_left), Inches(PPTX_FRAME["footer_top"]), Inches(1.3), Inches(0.3)
         )
@@ -491,9 +473,9 @@ def _add_table(slide: Any, left: Any, top: Any, width: Any, height: Any, rows: l
                     )
             fill = cell.fill
             fill.solid()
-            fill.fore_color.rgb = _rgb(PRIMARY_SURFACE if header else PAPER)
+            fill.fore_color.rgb = _rgb(SURFACE if header else PAPER)
             if header:
-                _set_cell_border(cell, bottom=ACCENT, width_pt=1.5)
+                _set_cell_border(cell, bottom=RULE_MEANINGFUL, width_pt=1.5)
             elif r_i < last:
                 _set_cell_border(cell, bottom=RULE_MEANINGFUL, width_pt=0.75)
             else:
@@ -695,7 +677,7 @@ def _flow_items(content: dict[str, Any]) -> list[dict[str, str]]:
 
 
 def _render_process_row(slide: Any, items: list[dict[str, str]]) -> None:
-    """DADS のプロセス型。一列に箱＋矢印。斜めには置かない。"""
+    """一列に工程の箱と矢印を置く。"""
     from pptx.enum.shapes import MSO_SHAPE
     from pptx.enum.text import PP_ALIGN
     from pptx.util import Inches, Pt
@@ -709,7 +691,7 @@ def _render_process_row(slide: Any, items: list[dict[str, str]]) -> None:
     h = 2.4
     for i, item in enumerate(items):
         x = left0 + i * (box_w + arrow_w)
-        _rect(slide, Inches(x), Inches(top), Inches(box_w - 0.04), Inches(h), PRIMARY_SURFACE if i == 0 else SURFACE)
+        _rect(slide, Inches(x), Inches(top), Inches(box_w - 0.04), Inches(h), PPTX_HIGHLIGHT_SURFACE if i == 0 else SURFACE)
         heading = item["heading"] or item["body"]
         body = item["body"] if item["heading"] else ""
         _textbox(
@@ -720,7 +702,7 @@ def _render_process_row(slide: Any, items: list[dict[str, str]]) -> None:
             Inches(0.4),
             str(i + 1),
             size=Pt(PPTX_TYPE["caption"]),
-            color=ACCENT,
+            color=INK,
             bold=True,
         )
         _textbox(
@@ -753,7 +735,7 @@ def _render_process_row(slide: Any, items: list[dict[str, str]]) -> None:
                 Inches(arrow_w),
                 Inches(0.24),
             )
-            _solid(shape, ACCENT)
+            _solid(shape, RULE_MEANINGFUL)
 
 
 def _render_branch_flow(slide: Any, root: dict[str, str], branches: list[dict[str, str]]) -> None:
@@ -764,7 +746,7 @@ def _render_branch_flow(slide: Any, root: dict[str, str], branches: list[dict[st
     left0 = PPTX_FRAME["left"]
     width = pptx_content_width()
     top = PPTX_FRAME["content_top"]
-    _rect(slide, Inches(left0), Inches(top), Inches(width), Inches(1.55), PRIMARY_SURFACE)
+    _rect(slide, Inches(left0), Inches(top), Inches(width), Inches(1.55), PPTX_HIGHLIGHT_SURFACE)
     _textbox(
         slide,
         Inches(left0 + 0.25),
@@ -787,7 +769,6 @@ def _render_branch_flow(slide: Any, root: dict[str, str], branches: list[dict[st
     for i, item in enumerate(row):
         x = left0 + i * (w + gap)
         _rect(slide, Inches(x), Inches(y), Inches(w), Inches(h), SURFACE)
-        _rect(slide, Inches(x), Inches(y), Inches(w), Inches(0.08), ACCENT)
         heading = item.get("heading") or item.get("body") or ""
         body = item.get("body") if item.get("heading") else ""
         _textbox(
@@ -851,7 +832,6 @@ def _render_pains(slide: Any, prs: Any, content: dict[str, Any], assets: dict[st
 def _render_quote(slide: Any, prs: Any, content: dict[str, Any], assets: dict[str, bytes]) -> None:
     from pptx.util import Inches, Pt
 
-    _rect(slide, Inches(0.7), Inches(1.5), Inches(0.1), Inches(4.6), ACCENT)
     _textbox(slide, Inches(1.1), Inches(1.7), Inches(11.2), Inches(3.2), str(content.get("text") or ""), size=Pt(20), color=INK)
     who = " / ".join(x for x in (content.get("author"), content.get("role"), content.get("company")) if x)
     if who:
@@ -900,10 +880,10 @@ def _render_timeline(slide: Any, prs: Any, content: dict[str, Any], assets: dict
         return
     n = len(items)
     y = Inches(3.4)
-    _rect(slide, Inches(0.8), y, Inches(11.6), Inches(0.04), ACCENT)
+    _rect(slide, Inches(0.8), y, Inches(11.6), Inches(0.04), RULE_MEANINGFUL)
     for i, item in enumerate(items):
         x = Inches(0.8) + Inches(11.6) * (i / max(n - 1, 1))
-        _oval(slide, x - Inches(0.1), y - Inches(0.08), Inches(0.2), Inches(0.2), ACCENT)
+        _oval(slide, x - Inches(0.1), y - Inches(0.08), Inches(0.2), Inches(0.2), RULE_MEANINGFUL)
         heading = _item_heading(item)
         body = _item_body(item)
         _textbox(slide, x - Inches(0.85), Inches(1.4), Inches(1.8), Inches(1.7), heading, size=Pt(12), color=INK, bold=True, align=PP_ALIGN.CENTER)
@@ -916,7 +896,7 @@ def _render_vtimeline(slide: Any, prs: Any, content: dict[str, Any], assets: dic
     from pptx.util import Inches, Pt
 
     items = _as_list(content.get("items") or content.get("phases") or content.get("steps"))[:6]
-    _rect(slide, Inches(2.15), Inches(1.4), Inches(0.04), Inches(5.2), ACCENT)
+    _rect(slide, Inches(2.15), Inches(1.4), Inches(0.04), Inches(5.2), RULE_MEANINGFUL)
     top = 1.4
     for item in items:
         if isinstance(item, dict):
@@ -928,7 +908,7 @@ def _render_vtimeline(slide: Any, prs: Any, content: dict[str, Any], assets: dic
             )
         else:
             heading, body = str(item), ""
-        _oval(slide, Inches(2.02), Inches(top + 0.08), Inches(0.3), Inches(0.3), ACCENT)
+        _oval(slide, Inches(2.02), Inches(top + 0.08), Inches(0.3), Inches(0.3), RULE_MEANINGFUL)
         _textbox(slide, Inches(2.55), Inches(top), Inches(9.8), Inches(0.35), heading, size=Pt(14), color=INK, bold=True)
         if body:
             _textbox(slide, Inches(2.55), Inches(top + 0.32), Inches(9.8), Inches(0.45), body, size=Pt(12), color=BODY)
@@ -997,7 +977,7 @@ def _render_kpis(slide: Any, prs: Any, content: dict[str, Any], assets: dict[str
         else:
             value, label = str(item), ""
         _rect(slide, left, Inches(2.0), w, Inches(3.4), SURFACE)
-        _textbox(slide, left, Inches(2.4), w, Inches(1.4), value, size=Pt(36), color=ACCENT, bold=True, align=PP_ALIGN.CENTER)
+        _textbox(slide, left, Inches(2.4), w, Inches(1.4), value, size=Pt(36), color=INK, bold=True, align=PP_ALIGN.CENTER)
         _textbox(slide, left, Inches(4.0), w, Inches(0.8), label, size=Pt(14), color=INK, align=PP_ALIGN.CENTER)
 
 
@@ -1008,7 +988,7 @@ def _render_emphasis(slide: Any, prs: Any, content: dict[str, Any], assets: dict
 
     _textbox(slide, Inches(0.7), Inches(1.5), Inches(7.0), Inches(4.8), str(content.get("narrative") or ""), size=Pt(18), color=BODY)
     _rect(slide, Inches(8.1), Inches(2.0), Inches(4.4), Inches(3.6), SURFACE)
-    _textbox(slide, Inches(8.1), Inches(2.4), Inches(4.4), Inches(1.6), str(content.get("bigNumber") or ""), size=Pt(40), color=ACCENT, bold=True, align=PP_ALIGN.CENTER)
+    _textbox(slide, Inches(8.1), Inches(2.4), Inches(4.4), Inches(1.6), str(content.get("bigNumber") or ""), size=Pt(40), color=INK, bold=True, align=PP_ALIGN.CENTER)
     _textbox(slide, Inches(8.1), Inches(4.2), Inches(4.4), Inches(0.7), str(content.get("bigNumberLabel") or ""), size=Pt(14), color=INK, align=PP_ALIGN.CENTER)
 
 
@@ -1026,7 +1006,7 @@ def _render_formula(slide: Any, prs: Any, content: dict[str, Any], assets: dict[
         Inches(1.2),
         f"{content.get('numerator') or ''}  /  {content.get('denominator') or ''}",
         size=Pt(28),
-        color=ACCENT,
+        color=INK,
         bold=True,
         align=PP_ALIGN.CENTER,
     )
@@ -1103,7 +1083,7 @@ def _render_charts(slide: Any, prs: Any, content: dict[str, Any], assets: dict[s
         _chart(slide, Inches(0.7), Inches(1.4), Inches(7.4), Inches(5.1), labels, [("値", values)], "pie")
         hi = content.get("highlight") if isinstance(content.get("highlight"), dict) else {}
         _rect(slide, Inches(8.4), Inches(2.2), Inches(4.1), Inches(3.2), SURFACE)
-        _textbox(slide, Inches(8.5), Inches(2.5), Inches(3.9), Inches(1.2), str(hi.get("value") or ""), size=Pt(28), color=ACCENT, bold=True)
+        _textbox(slide, Inches(8.5), Inches(2.5), Inches(3.9), Inches(1.2), str(hi.get("value") or ""), size=Pt(28), color=INK, bold=True)
         _textbox(slide, Inches(8.5), Inches(3.8), Inches(3.9), Inches(1.2), str(hi.get("message") or ""), size=Pt(13), color=BODY)
         return
     if content.get("categories") and content.get("series"):
@@ -1185,7 +1165,6 @@ def _render_figure_frame(slide: Any, prs: Any, content: dict[str, Any], assets: 
     frame.fill.fore_color.rgb = _rgb(SURFACE)
     frame.line.color.rgb = _rgb(RULE_MEANINGFUL)
     frame.line.width = Pt(1.25)
-    _rect(slide, left, top, Inches(PPTX_FRAME["rule_width"]), Inches(PPTX_FRAME["rule_height"]), ACCENT)
     alt = str(content.get("alt") or "").strip() or "ここに図を入れる"
     _textbox(
         slide,
@@ -1239,7 +1218,7 @@ def _render_map(slide: Any, prs: Any, content: dict[str, Any], assets: dict[str,
             continue
         x = 0.7 + 11.9 * (float(loc.get("posX") or 50) / 100.0)
         y = 1.4 + 5.1 * (float(loc.get("posY") or 50) / 100.0)
-        color = ACCENT if loc.get("isHQ") else BODY
+        color = INK if loc.get("isHQ") else PPTX_MUTED
         _oval(slide, Inches(x), Inches(y), Inches(0.22), Inches(0.22), color)
         _textbox(slide, Inches(x + 0.25), Inches(y - 0.08), Inches(2.4), Inches(0.35), str(loc.get("name") or ""), size=Pt(12), color=INK)
 
@@ -1283,7 +1262,6 @@ def _render_premise(slide: Any, prs: Any, content: dict[str, Any], assets: dict[
     left = content.get("left") if isinstance(content.get("left"), dict) else {}
     right = content.get("right") if isinstance(content.get("right"), dict) else {}
     _textbox(slide, Inches(0.7), Inches(1.3), Inches(5.4), Inches(0.4), str(left.get("header") or "前提"), size=Pt(14), color=INK, bold=True)
-    _rect(slide, Inches(0.7), Inches(1.72), Inches(5.4), Inches(0.02), ACCENT)
     left_rows = _as_list(left.get("rows"))
     table_rows: list[list[str]] = []
     for row in left_rows:
@@ -1296,9 +1274,8 @@ def _render_premise(slide: Any, prs: Any, content: dict[str, Any], assets: dict[
     if table_rows:
         _add_table(slide, Inches(0.7), Inches(1.9), Inches(5.4), Inches(4.4), table_rows)
     arrow = slide.shapes.add_shape(MSO_SHAPE.RIGHT_ARROW, Inches(6.25), Inches(3.7), Inches(0.7), Inches(0.35))
-    _solid(arrow, ACCENT)
+    _solid(arrow, RULE_MEANINGFUL)
     _textbox(slide, Inches(7.15), Inches(1.3), Inches(5.4), Inches(0.4), str(right.get("header") or "意味合い"), size=Pt(14), color=INK, bold=True)
-    _rect(slide, Inches(7.15), Inches(1.72), Inches(5.4), Inches(0.02), ACCENT)
     bullets = [str(b) for b in _as_list(right.get("bullets") or right.get("points"))]
     _lines(slide, Inches(7.15), Inches(1.95), Inches(5.4), Inches(4.3), bullets, size=Pt(14), bullet=True)
 
@@ -1321,14 +1298,14 @@ def _render_chevron(slide: Any, prs: Any, content: dict[str, Any], assets: dict[
     for i, step in enumerate(steps):
         left = Inches(0.7) + (w + gap) * i
         shape = slide.shapes.add_shape(MSO_SHAPE.CHEVRON, left, top, w, h)
-        _solid(shape, ACCENT if i == 0 else SURFACE)
+        _solid(shape, INK if i == 0 else SURFACE)
         if isinstance(step, dict):
             n_lab = str(step.get("n") or i + 1)
             title = str(step.get("title") or step.get("heading") or step.get("label") or "")
             text = str(step.get("text") or step.get("description") or step.get("body") or "")
         else:
             n_lab, title, text = str(i + 1), str(step), ""
-        ink = ON_ACCENT if i == 0 else INK
+        ink = PAPER if i == 0 else INK
         _textbox(
             slide,
             left + Inches(0.15),
@@ -1391,7 +1368,6 @@ def _render_chart_insight(slide: Any, prs: Any, content: dict[str, Any], assets:
     header = str(insight.get("header") or content.get("insightHeader") or "意味合い")
     bullets = [str(b) for b in _as_list(insight.get("bullets") or content.get("bullets"))]
     _textbox(slide, Inches(7.35), Inches(1.3), Inches(5.25), Inches(0.4), header, size=Pt(14), color=INK, bold=True)
-    _rect(slide, Inches(7.35), Inches(1.72), Inches(5.25), Inches(0.02), ACCENT)
     _lines(slide, Inches(7.35), Inches(1.95), Inches(5.25), Inches(4.4), bullets, size=Pt(14), bullet=True)
 
 
@@ -1425,7 +1401,7 @@ def validate_deck(deck: Any) -> dict[str, Any] | None:
 # ---------------------------------------------------------------------------
 # freeform（フェーズ B）: LLM がグリッド座標で要素を自由配置する。
 # 座標はコンテンツ領域（タイトル帯の下）を 12 列 × 6 行に割ったグリッド。
-# 重なり/はみ出しはサーバ側で必ずクランプする。配色・フォントは DADS のみ。
+# 重なり/はみ出しはサーバ側でクランプする。配色は無彩色。
 # ---------------------------------------------------------------------------
 _GRID_COLS = 12
 _GRID_ROWS = 6
@@ -1468,7 +1444,7 @@ def _grid_rect(prs: Any, col: int, row: int, colspan: int, rowspan: int) -> tupl
     return left, top, width, height
 
 
-_TONE = {"ink": INK, "body": BODY, "muted": PPTX_MUTED, "accent": ACCENT}
+_TONE = {"ink": INK, "body": BODY, "muted": PPTX_MUTED, "accent": INK}
 
 
 def _tone_color(tone: Any, default: tuple[int, int, int] = BODY) -> tuple[int, int, int]:
@@ -1523,9 +1499,8 @@ def _render_freeform(slide: Any, prs: Any, content: dict[str, Any], assets: dict
         if fill == "surface":
             _rect(slide, left, top, width, height, SURFACE)
         elif fill == "accent":
-            _rect(slide, left, top, width, height, ACCENT)
-        default_tone = "accent" if fill == "accent" else None
-        color = ON_ACCENT if fill == "accent" else _tone_color(style.get("tone") or default_tone)
+            _rect(slide, left, top, width, height, INK)
+        color = PAPER if fill == "accent" else _tone_color(style.get("tone"))
         align = _align_of(style.get("align"))
         bold = bool(style.get("bold"))
         if kind == "image":
@@ -1560,7 +1535,7 @@ def _render_freeform(slide: Any, prs: Any, content: dict[str, Any], assets: dict
                 Inches(value_h),
                 value,
                 size=size,
-                color=ACCENT if fill != "accent" else ON_ACCENT,
+                color=INK if fill != "accent" else PAPER,
                 bold=True,
                 align=align,
             )
@@ -1573,7 +1548,7 @@ def _render_freeform(slide: Any, prs: Any, content: dict[str, Any], assets: dict
                     Inches(max(box_h - value_h, 0.3)),
                     label,
                     size=_size_pt("body", "body"),
-                    color=PPTX_MUTED if fill != "accent" else ON_ACCENT,
+                    color=PPTX_MUTED if fill != "accent" else PAPER,
                     align=align,
                 )
         elif kind == "heading":
@@ -1581,7 +1556,7 @@ def _render_freeform(slide: Any, prs: Any, content: dict[str, Any], assets: dict
 
             heading = str(el.get("text") or el.get("heading") or el.get("label") or "")
             if heading and not _echoes_title(heading, content.get("_slide_title")):
-                _textbox(slide, left, top, width, height, heading, size=_size_pt(style.get("size"), "head"), color=(INK if fill != "accent" else ON_ACCENT), bold=True, align=align)
+                _textbox(slide, left, top, width, height, heading, size=_size_pt(style.get("size"), "head"), color=(INK if fill != "accent" else PAPER), bold=True, align=align)
         elif kind == "box":
             text = str(el.get("text") or "")
             if text and fill == "none":
@@ -1621,11 +1596,7 @@ def render_deck(deck: dict[str, Any], assets: dict[str, bytes] | None = None) ->
             continue
         slide = prs.slides.add_slide(prs.slide_layouts[6])
         layout = slide_def.get("layout") if slide_def.get("layout") in LAYOUT_ID_SET else DEFAULT_LAYOUT
-        if layout != "fullscreen-photo":
-            _add_content_chrome(slide, prs, str(slide_def.get("title") or ""))
-        else:
-            _fill_slide(slide)
-            _add_content_chrome(slide, prs, str(slide_def.get("title") or ""))
+        _add_content_title(slide, str(slide_def.get("title") or ""))
         content = slide_def.get("content") if isinstance(slide_def.get("content"), dict) else {}
         from app.pptx_repair import strip_title_echo
 

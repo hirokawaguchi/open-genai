@@ -1,4 +1,4 @@
-"""デジタル庁デザインシステム（DADS）の共通トークンと Word 向け適用。
+"""共通の配色・文字組みと Word 向け設定。
 
 https://design.digital.go.jp/dads/foundations/color/color-palette/
 https://design.digital.go.jp/dads/foundations/typography/
@@ -17,15 +17,13 @@ RULE = (0xCC, 0xCC, 0xCC)  # Solid Gray 200（装飾罫）
 PAPER = (0xFF, 0xFF, 0xFF)  # White
 SURFACE = (0xF2, 0xF2, 0xF2)  # Solid Gray 50
 ACCENT = (0x00, 0x17, 0xC1)  # Blue 900
-ON_ACCENT = (0xFF, 0xFF, 0xFF)
 FONT = "Noto Sans JP"
 FONT_MONO = "Noto Sans Mono"
 
-# スライド用の役割色（DADS PowerPoint 応用＋公式 design-tokens v2.0.1）。
-# HTML/docx の MUTED/RULE は変えない。PPTX だけ Gray-600 を補助文字・意味のある罫に使う。
+# PPTX は補助文字・意味のある罫に Gray-600 を使う。系列色は読み分けのために残す。
 PPTX_MUTED = (0x66, 0x66, 0x66)  # Solid Gray 600
 RULE_MEANINGFUL = (0x66, 0x66, 0x66)  # 読解に必要な境界
-PRIMARY_SURFACE = (0xE8, 0xF1, 0xFE)  # Blue 50（表見出し行）
+PPTX_HIGHLIGHT_SURFACE = (0xE6, 0xE6, 0xE6)  # 工程図の起点など、区別が必要な面
 SUCCESS = (0x19, 0x7A, 0x4B)  # Green 800
 SUCCESS_SURFACE = (0xE6, 0xF5, 0xEC)
 ERROR = (0xCE, 0x00, 0x00)  # Red 900
@@ -73,8 +71,6 @@ PPTX_FRAME = {
     "footer_top": 664 / 96,
     "bottom": 32 / 96,
     "column_gap": 64 / 96,
-    "rule_width": 64 / 96,
-    "rule_height": 4 / 96,
 }
 
 
@@ -213,7 +209,7 @@ def _add_page_field(paragraph: Any) -> None:
 
 
 def apply_docx_theme(doc: Any) -> None:
-    """A4・余白・見出し／本文スタイルを DADS に合わせる。"""
+    """装飾罫を入れず、A4・余白と見出し／本文の文字組みを設定する。"""
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.shared import Cm, Pt
 
@@ -224,10 +220,6 @@ def apply_docx_theme(doc: Any) -> None:
     section.right_margin = Cm(2.5)
     section.top_margin = Cm(2.2)
     section.bottom_margin = Cm(2.2)
-
-    header = section.header.paragraphs[0]
-    header.text = ""
-    bottom_border(header._p.get_or_add_pPr(), ACCENT, sz="18", space="1")
 
     footer = section.footer.paragraphs[0]
     footer.alignment = WD_ALIGN_PARAGRAPH.RIGHT
@@ -248,7 +240,7 @@ def apply_docx_theme(doc: Any) -> None:
     title.paragraph_format.space_after = Pt(18)
     title.paragraph_format.space_before = Pt(0)
     title.paragraph_format.line_spacing = 1.5
-    bottom_border(title.element.get_or_add_pPr(), ACCENT, sz="12", space="6")
+    _remove_docx_title_border(doc)
 
     for style_name, size, before in (
         ("Heading 1", 18, 20),  # プレビュー h1 24px
@@ -261,7 +253,6 @@ def apply_docx_theme(doc: Any) -> None:
         st.paragraph_format.space_before = Pt(before)
         st.paragraph_format.space_after = Pt(8)
         st.paragraph_format.line_spacing = 1.5
-    bottom_border(doc.styles["Heading 1"].element.get_or_add_pPr(), RULE, sz="6", space="4")
 
     for list_name in ("List Bullet", "List Number"):
         try:
@@ -271,6 +262,26 @@ def apply_docx_theme(doc: Any) -> None:
             lst.paragraph_format.space_after = Pt(4)
         except KeyError:
             pass
+
+
+def _remove_docx_title_border(doc: Any) -> None:
+    """既定テンプレートの通常・互換スタイルにある題名の下罫を除く。"""
+    from docx.oxml import parse_xml
+    from lxml import etree
+
+    def remove_border(style: Any) -> None:
+        for border in style.xpath("./w:pPr/w:pBdr"):
+            border.getparent().remove(border)
+
+    remove_border(doc.styles["Title"].element)
+    # python-docx は stylesWithEffects を通常スタイルとは別の生バイトで保持する。
+    for rel in doc.part.rels.values():
+        if rel.reltype == "http://schemas.microsoft.com/office/2007/relationships/stylesWithEffects":
+            part = rel.target_part
+            styles = parse_xml(part.blob)
+            for title in styles.xpath('./w:style[@w:styleId="Title"]'):
+                remove_border(title)
+            part._blob = etree.tostring(styles, encoding="UTF-8", xml_declaration=True, standalone=True)
 
 
 def shade_paragraph(paragraph: Any, fill: tuple[int, int, int] = SURFACE) -> None:
@@ -301,24 +312,6 @@ def shade_run(run: Any, fill: tuple[int, int, int] = SURFACE) -> None:
     shd.set(qn("w:color"), "auto")
     shd.set(qn("w:fill"), hex_of(fill))
     r_pr.append(shd)
-
-
-def left_border(paragraph: Any, color: tuple[int, int, int] = ACCENT, *, sz: str = "18") -> None:
-    from docx.oxml import OxmlElement
-    from docx.oxml.ns import qn
-
-    p_pr = paragraph._p.get_or_add_pPr()
-    old = p_pr.find(qn("w:pBdr"))
-    if old is not None:
-        p_pr.remove(old)
-    border = OxmlElement("w:pBdr")
-    left = OxmlElement("w:left")
-    left.set(qn("w:val"), "single")
-    left.set(qn("w:sz"), sz)
-    left.set(qn("w:space"), "10")
-    left.set(qn("w:color"), hex_of(color))
-    border.append(left)
-    p_pr.append(border)
 
 
 def shade_cell(cell: Any, fill: tuple[int, int, int] = SURFACE) -> None:
