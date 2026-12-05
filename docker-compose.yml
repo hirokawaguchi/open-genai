@@ -106,6 +106,8 @@ services:
       - FIRECRAWL_TOKEN=${FIRECRAWL_TOKEN:-}
       # 自治体予算（profiles: ["budget"]。未起動時は専用ページが案内を表示）
       - BUDGET_APP_URL=${BUDGET_APP_URL:-http://budget-app:8022/invoke}
+      - OPEN_DATA_APP_URL=${OPEN_DATA_APP_URL:-http://open-data-app:8026}
+      - OPEN_DATA_MODEL=${OPEN_DATA_MODEL:-}
       # 台帳（profiles: ["ledger"]。未起動時は専用ページが案内を表示）
       - LEDGER_APP_URL=${LEDGER_APP_URL:-http://ledger-app:8023/invoke}
       # Web SSH（profiles: ["ssh"]。未起動時は専用ページが案内を表示）
@@ -915,6 +917,30 @@ services:
       - "${BUDGET_PORT:-8022}:8022"
     restart: unless-stopped
 
+  # 任意: 公開データ実証。開発時もホスト側にはポートを開かない。
+  open-data-app:
+    profiles: ["open-data"]
+    build:
+      context: .
+      dockerfile: open-data-app/Dockerfile
+    environment:
+      - RAG_API_KEY=${RAG_API_KEY:-local-rag-key}
+      - INTERNAL_SIGNING_SECRET=${INTERNAL_SIGNING_SECRET:-dev-internal-secret-change-me}
+      - OPEN_DATA_MODEL=${OPEN_DATA_MODEL:-}
+      - OPEN_DATA_OPENAI_BASE_URL=${OPEN_DATA_OPENAI_BASE_URL:-}
+      - OPEN_DATA_OPENAI_API_KEY=${OPEN_DATA_OPENAI_API_KEY:-}
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+    volumes:
+      - open_data_app_data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8026/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
   # 任意: Web SSH (`docker compose --profile ssh up -d` または COMPOSE_PROFILES=ssh)
   # 庁内は backend → 本サービス。ホストポートは公開しない。
   ssh-app:
@@ -1077,6 +1103,7 @@ volumes:
   doccheck_app_data:
   patchform_app_data:
   ledger_app_data:
+  open_data_app_data:
   procuretech_app_data:
   procuretech_editor_app_data:
   # ノートブック用。既存環境のボリューム名を維持する。

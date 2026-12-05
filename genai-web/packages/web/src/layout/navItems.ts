@@ -7,6 +7,7 @@ import { useImageAvailable } from '@/open-genai/image-health/useImageAvailable';
 import { OFFICE_APPS, officeAppById } from '@/open-genai/office/kinds';
 import { ALWAYS_ON_OFFICIAL_APP_IDS } from '@/open-genai/official-apps/runtime';
 import { useOfficialAppRuntime } from '@/open-genai/official-apps/useOfficialAppRuntime';
+import { useOpenDataAvailable } from '@/open-genai/open-data/useOpenData';
 import {
   useBrowserAvailable,
   useBudgetAvailable,
@@ -124,6 +125,9 @@ export const BUDGET_PATH = '/budget';
 /** 自治体予算 exApp の識別子（専用ページへ振り替える対象） */
 export const BUDGET_EXAPP_ID = 'budget';
 
+export const OPEN_DATA_PATH = '/open-data';
+export const OPEN_DATA_EXAPP_ID = 'open-data';
+
 /** 戦国国取り（お遊び）は汎用 exApp フォームではなく専用ページで提供する */
 export const SENGOKU_PATH = '/sengoku';
 
@@ -190,6 +194,7 @@ export const useRecommendedNavItems = (): NavLinkItem[] => {
   const browserAvailable = useBrowserAvailable();
   const sengokuAvailable = useSengokuAvailable();
   const budgetAvailable = useBudgetAvailable();
+  const openDataAvailable = useOpenDataAvailable();
   const officeAvailable = useOfficeAvailable();
   const worldmonitorAvailable = useWorldmonitorAvailable();
   const nishukanAvailable = useNishukanAvailable();
@@ -427,6 +432,14 @@ export const useRecommendedNavItems = (): NavLinkItem[] => {
       });
     }
 
+    if (openDataAvailable && listed(OPEN_DATA_EXAPP_ID)) {
+      items.push({
+        label: nameOf(OPEN_DATA_EXAPP_ID, 'オープンデータ実証'),
+        to: OPEN_DATA_PATH,
+        description: descOf(OPEN_DATA_EXAPP_ID, '公開データの検索・集計・整形を試します。'),
+      });
+    }
+
     if (sengokuAvailable && listed(SENGOKU_EXAPP_ID)) {
       items.push({
         label: nameOf(SENGOKU_EXAPP_ID, '戦国国取り'),
@@ -489,6 +502,7 @@ export const useRecommendedNavItems = (): NavLinkItem[] => {
     browserAvailable,
     sengokuAvailable,
     budgetAvailable,
+    openDataAvailable,
     officeAvailable,
     worldmonitorAvailable,
     nishukanAvailable,
@@ -557,6 +571,9 @@ export const pinnedAppHref = (item: PinnedAppItem): string => {
   }
   if (item.app.value === BUDGET_EXAPP_ID) {
     return BUDGET_PATH;
+  }
+  if (item.app.value === OPEN_DATA_EXAPP_ID) {
+    return OPEN_DATA_PATH;
   }
   if (item.app.value === WORLDMONITOR_EXAPP_ID) {
     return WORLDMONITOR_PATH;

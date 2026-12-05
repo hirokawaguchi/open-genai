@@ -51,6 +51,7 @@ import { NishukanPage } from '@/open-genai/nishukan/NishukanPage';
 import { NotebookPage } from '@/open-genai/notebook/NotebookPage';
 import { NoticesPage } from '@/open-genai/notices/NoticesPage';
 import { OfficePage } from '@/open-genai/office/OfficePage';
+import { OpenDataPage } from '@/open-genai/open-data/OpenDataPage';
 import { PatchformApplicationPage } from '@/open-genai/patchform/PatchformApplicationPage';
 import { PatchformApplyPage } from '@/open-genai/patchform/PatchformApplyPage';
 import { PatchformDetailPage } from '@/open-genai/patchform/PatchformDetailPage';
@@ -188,6 +189,8 @@ export const createRoutes = (): RouteObject[] => {
     // 自治体予算（Compose profiles: ["budget"]）。
     { path: 'budget', element: <BudgetPage /> },
     { path: 'apps/:teamId/budget', element: <Navigate to='/budget' replace /> },
+    { path: 'open-data', element: <OpenDataPage /> },
+    { path: 'apps/:teamId/open-data', element: <Navigate to='/open-data' replace /> },
     { path: 'ledger', element: <LedgerHomePage /> },
     { path: 'ledger/rows/:rowId', element: <LedgerRowPage /> },
     { path: 'ledger/:ledgerId/access', element: <LedgerAccessPage /> },

@@ -189,6 +189,9 @@ NISHUKAN_APP_URL = os.environ.get("NISHUKAN_APP_URL", "http://nishukan-app:8020/
 LMS_APP_URL = os.environ.get("LMS_APP_URL", "http://lms-app:8021/invoke")
 # 自治体予算（Compose profiles: ["budget"]）。実 API は /budget/* プロキシ。
 BUDGET_APP_URL = os.environ.get("BUDGET_APP_URL", "http://budget-app:8022/invoke")
+# 公開データ実証（Compose profiles: ["open-data"]）。
+OPEN_DATA_APP_URL = os.environ.get("OPEN_DATA_APP_URL", "http://open-data-app:8026")
+OPEN_DATA_MODEL = os.environ.get("OPEN_DATA_MODEL", "").strip()
 
 # ノートブック。実 API は /notebook/* プロキシ（旧 /procuretech-hearing/* はエイリアス）。
 NOTEBOOK_APP_URL = (
@@ -1028,6 +1031,26 @@ BUDGET_SEED: dict[str, Any] = {
     "status": "published",
 }
 
+OPEN_DATA_SEED: dict[str, Any] = {
+    "exAppId": "open-data",
+    "teamId": COMMON_TEAM_ID,
+    "exAppName": "オープンデータ実証",
+    "endpoint": OPEN_DATA_APP_URL.rstrip("/").removesuffix("/invoke") + "/invoke",
+    "apiKey": RAG_API_KEY,
+    "config": "",
+    "placeholder": "",
+    "description": "公開データを探し、出典付きで集計し、表を機械判読しやすく整えます。",
+    "howToUse": (
+        "## 使い方\n\n"
+        "- カタログでキーワードや自然文から公開資料を探し、出典を確認して分析に進めます。\n"
+        "- データ解析では質問から提案された条件を確認し、または自分で選んで集計します。\n"
+        "- データ整形では変換前後の差分を確認してから CSV を出力します。\n"
+        "- 管理者は試用結果を出力できます。"
+    ),
+    "copyable": False,
+    "status": "published",
+}
+
 WORLDMONITOR_SEED: dict[str, Any] = {
     "exAppId": "worldmonitor",
     "teamId": COMMON_TEAM_ID,
@@ -1207,6 +1230,7 @@ EXAPP_SEEDS = [
     BROWSER_SEED,
     SENGOKU_SEED,
     BUDGET_SEED,
+    OPEN_DATA_SEED,
     WORLDMONITOR_SEED,
     OFFICE_WORD_SEED,
     OFFICE_EXCEL_SEED,
@@ -4539,6 +4563,7 @@ def _official_service_endpoints() -> list[tuple[str, str]]:
         ("browser", _as_invoke_url(BROWSER_APP_URL)),
         ("sengoku", _as_invoke_url(SENGOKU_APP_URL)),
         ("budget", _as_invoke_url(BUDGET_APP_URL)),
+        ("open-data", _as_invoke_url(OPEN_DATA_APP_URL)),
         ("worldmonitor", f"{WORLDMONITOR_UPSTREAM}/invoke"),
         ("office-word", f"{OFFICE_UPSTREAM}/invoke"),
         ("office-excel", f"{OFFICE_UPSTREAM}/invoke"),
@@ -7232,6 +7257,113 @@ async def budget_data(request: Request) -> JSONResponse:
     if err:
         return err
     return await _proxy_budget("GET", _budget_app_url("/data"), headers)
+
+
+# 公開データサービスには、この明示した経路からだけ転送する。
+_OPEN_DATA_READ = re.compile(
+    r"(?:config|openapi\.json|assets|datasets(?:/[A-Za-z0-9][A-Za-z0-9_.-]{0,119})?"
+    r"|resources/[A-Za-z0-9][A-Za-z0-9_.-]{0,119}/file|trial/(?:events\.csv|evidence\.zip))"
+)
+_OPEN_DATA_WRITE = frozenset({
+    "catalog/search", "analysis/propose", "analysis/run", "analysis/export",
+    "cleaning/preview", "cleaning/export", "trial/events",
+})
+
+
+@app.api_route("/open-data/{op:path}", methods=["GET", "POST"], include_in_schema=False)
+async def proxy_open_data(op: str, request: Request) -> Response:
+    if not (
+        (request.method == "GET" and _OPEN_DATA_READ.fullmatch(op))
+        or (request.method == "POST" and op in _OPEN_DATA_WRITE)
+    ):
+        return JSONResponse({"error": "経路が見つかりません。"}, status_code=404)
+    user_id, scope, claims = _request_scope(request)
+    if not user_id:
+        return JSONResponse({"error": "認証が必要です。"}, status_code=401)
+    if _has_no_tenant(scope):
+        return _forbidden(_NO_TENANT_MESSAGE)
+    expected_scope = request.headers.get("x-open-data-scope")
+    if expected_scope is not None and expected_scope != scope:
+        return JSONResponse({"error": "棟が切り替わりました。ページを読み込み直してください。"}, status_code=409)
+    if not teams_store.builtin_feature_enabled(scope, "open-data"):
+        if op == "config":
+            return JSONResponse({"enabled": False, "canExportMetrics": False})
+        return _forbidden("この棟ではオープンデータ実証を利用できません。")
+
+    evaluator = _is_system_admin(claims) or teams_store.is_tenant_admin(scope, user_id)
+    if not evaluator and op in {"trial/events.csv", "trial/evidence.zip"}:
+        return _forbidden()
+    role = "OpenDataEvaluator" if evaluator else ""
+    headers = {
+        "x-api-key": RAG_API_KEY,
+        "x-user-id": user_id,
+        "x-user-groups": role,
+        "x-scope": scope,
+        **intauth.signed_headers(user_id, role, scope),
+    }
+
+    body = bytearray()
+    if request.method == "POST":
+        if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+            return JSONResponse({"error": "JSON を指定してください。"}, status_code=415)
+        async for part in request.stream():
+            if len(body) + len(part) > 32_768:
+                return JSONResponse({"error": "入力が大きすぎます。"}, status_code=413)
+            body.extend(part)
+        headers["content-type"] = "application/json"
+    if op in {"catalog/search", "analysis/propose"}:
+        if OPEN_DATA_MODEL and not policy.is_model_allowed(
+            _user_scope_ids(claims), _is_system_admin(claims), OPEN_DATA_MODEL, scope,
+        ):
+            return _forbidden("自然文機能のモデルはこの棟では利用できません。")
+        try:
+            proposal = json.loads(body)
+        except (ValueError, RecursionError):
+            return JSONResponse({"error": "質問の形式を確認してください。"}, status_code=422)
+        if not isinstance(proposal, dict):
+            return JSONResponse({"error": "質問の形式を確認してください。"}, status_code=422)
+        question = proposal.get("question")
+        if isinstance(question, str) and len(question) <= 500:
+            blocked, _ = ngwords.check(question, scope)
+            if blocked:
+                return _forbidden("入力に使用できない情報が含まれています。")
+
+    base = OPEN_DATA_APP_URL.rstrip("/").removesuffix("/invoke")
+    client = httpx.AsyncClient(timeout=75, trust_env=False)
+    try:
+        upstream = await client.send(
+            client.build_request(
+                request.method, f"{base}/{op}", headers=headers, content=bytes(body),
+                params=(
+                    list(request.query_params.multi_items())
+                    if op == "datasets" or op.startswith("datasets/") else None
+                ),
+            ),
+            stream=True,
+        )
+    except httpx.HTTPError:
+        await client.aclose()
+        return JSONResponse(
+            {"enabled": False, "error": "オープンデータ実証サービスに接続できません。"},
+            status_code=503,
+        )
+    except BaseException:
+        await client.aclose()
+        raise
+
+    async def content():
+        try:
+            async for chunk in upstream.aiter_bytes():
+                yield chunk
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+
+    response_headers = {"cache-control": "no-store", "x-content-type-options": "nosniff"}
+    for key in ("content-type", "content-disposition"):
+        if key in upstream.headers:
+            response_headers[key] = upstream.headers[key]
+    return StreamingResponse(content(), status_code=upstream.status_code, headers=response_headers)
 
 
 # ---------------------------------------------------------------------------

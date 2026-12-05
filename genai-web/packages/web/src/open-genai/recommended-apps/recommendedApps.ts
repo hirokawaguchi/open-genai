@@ -20,6 +20,7 @@ export const RECOMMENDED_APP_OPTIONS = [
   { id: 'rag', label: 'ナレッジ検索' },
   { id: 'notebook', label: 'ノートブック' },
   { id: 'budget', label: '自治体予算' },
+  { id: 'open-data', label: 'オープンデータ実証' },
   { id: 'ssh', label: 'SSH 端末' },
   { id: 'browser', label: 'Web ブラウザ' },
   { id: 'lms', label: '研修' },
