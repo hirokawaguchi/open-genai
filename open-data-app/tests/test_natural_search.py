@@ -24,11 +24,16 @@ def test_query_proposal_normalizes_whitespace_and_deduplicates(monkeypatch):
     assert _queries(monkeypatch, {"queries": []}) == []
 
 
+def test_query_proposal_keeps_a_broad_subject_fallback(monkeypatch):
+    phrases = ["公共施設 利用者数", "公共施設 利用状況", "施設 月別", "施設 利用"]
+    assert _queries(monkeypatch, {"queries": phrases}) == [*phrases, "施設"]
+
+
 @pytest.mark.parametrize("response", [
     {"items": [{"id": "fabricated"}]},
     {"queries": ["人口"], "items": []},
     {"queries": "人口"},
-    {"queries": ["a"] * 5},
+    {"queries": ["a"] * 6},
     {"queries": ["a b c d e f"]},
     {"queries": [""]},
     {"queries": ["　"]},
