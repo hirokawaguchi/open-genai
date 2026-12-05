@@ -89,6 +89,37 @@ def test_catalog_metadata_and_allowlisted_files(trial):
     assert client.get(f"/resources/{RESOURCE}/file", headers=signed(scope="tenant-two")).status_code == 404
 
 
+def test_natural_catalog_search_uses_only_real_scoped_records(trial, monkeypatch):
+    client, _ = trial
+    path = "/catalog/search"
+    body = {"question": " 調査したい地域の住民数を月ごとに比べたい "}
+    assert client.post(path, json=body).status_code == 401
+    assert client.post(path, headers=signed(), json=body).status_code == 503
+
+    queries = ["見つからない候補", "人口", "人口 世帯数"]
+
+    async def propose(question, **options):
+        assert question == body["question"].strip()
+        assert options["model"] == "test-provider"
+        return queries
+
+    monkeypatch.setenv("OPEN_DATA_MODEL", "test-provider")
+    monkeypatch.setattr("app.main.propose_queries", propose)
+    result = client.post(path, headers=signed(), json=body)
+    assert result.status_code == 200
+    assert result.json()["queries"] == queries
+    assert [item["id"] for item in result.json()["items"]] == [DATASET]
+    assert not result.json()["hasMore"]
+    assert result.json()["version"]
+    assert "resources" not in result.json()["items"][0]
+    assert client.post(path, headers=signed(scope="tenant-two"), json=body).json()["items"] == []
+    queries.clear()
+    empty = client.post(path, headers=signed(), json=body).json()
+    assert empty["items"] == [] and empty["queries"] == []
+    assert client.post(path, headers=signed(), json={"question": " "}).status_code == 422
+    assert client.post(path, headers=signed(), json={**body, "scope": "tenant-two"}).status_code == 422
+
+
 def test_selectable_analysis_and_model_failure(trial, monkeypatch):
     client, _ = trial
     headers = signed()
@@ -170,11 +201,15 @@ def test_trial_metrics_do_not_accept_free_text_and_are_scope_local(trial):
     }
     headers = signed()
     assert client.post("/trial/events", headers=headers, json=event).status_code == 201
+    natural = {**event, "variant": "natural"}
+    assert client.post("/trial/events", headers=headers, json=natural).status_code == 201
+    assert client.post("/trial/events", headers=headers, json={**natural, "feature": "analysis"}).status_code == 422
     assert client.post("/trial/events", headers=headers, json={**event, "user": USER}).status_code == 422
     assert client.post("/trial/events", headers=headers, json={**event, "reworkSeconds": 25}).status_code == 422
     assert client.get("/trial/events.csv", headers=headers).status_code == 403
     evaluator = signed(groups="OpenDataEvaluator")
     rows = list(csv.reader(io.StringIO(client.get("/trial/events.csv", headers=evaluator).text)))
+    assert rows[-2] == ["catalog", "natural", "Find-01", "1", "24.5", "1.5"]
     assert rows[-1] == ["catalog", "raw", "Find-01", "1", "24.5", "1.5"]
     other = signed(groups="OpenDataEvaluator", scope="tenant-two")
     assert "Find-01" not in client.get("/trial/events.csv", headers=other).text

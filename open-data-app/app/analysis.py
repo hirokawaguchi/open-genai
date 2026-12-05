@@ -399,33 +399,21 @@ def _decode_json(value: str | bytes, *, exact: bool = False):
     )
 
 
-async def propose_analysis(
-    asset: dict, question: str, *, base_url: str, model: str, api_key: str = "",
-) -> dict:
-    """Ask the configured OpenAI-compatible service for a schema-only JSON proposal."""
-    if not _bounded_text(question, _MAX_QUESTION) or not question.strip():
-        raise ValueError("Enter a nonempty question within the length limit.")
-    columns = _asset_columns(asset)
-    title = asset.get("title")
-    if not _bounded_text(title, _MAX_FIELD) or not title.strip():
-        raise ValueError("The asset has no valid catalog title.")
+async def request_model_json(
+    instructions: str, data: dict, *, base_url: str, model: str, api_key: str = "",
+    max_tokens: int = 1024,
+):
+    """Request bounded JSON from the configured OpenAI-compatible service."""
     if not base_url or not model:
         raise ModelUnavailable("The inference service is not configured.")
-    catalog = {
-        "title": title,
-        "columns": [
-            {"name": col.name, "type": col.kind, "label": col.label, "unit": col.unit, "aggregatable": col.aggregatable}
-            for col in columns
-        ],
-    }
     request = {
         "model": model,
         "messages": [
-            {"role": "system", "content": _MODEL_INSTRUCTIONS},
-            {"role": "user", "content": json.dumps({"catalog": catalog, "question": question.strip()}, ensure_ascii=False)},
+            {"role": "system", "content": instructions},
+            {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
         ],
         "temperature": 0,
-        "max_tokens": 1024,
+        "max_tokens": max_tokens,
         "response_format": {"type": "json_object"},
     }
     headers = {"Accept-Encoding": "identity"}
@@ -453,10 +441,32 @@ async def propose_analysis(
         content = message["content"]
         if not isinstance(content, str):
             raise TypeError("Expected text content.")
-        proposal = _decode_json(content, exact=True)
+        return _decode_json(content, exact=True)
     except (KeyError, IndexError, AttributeError, TypeError, ValueError, ArithmeticError, RecursionError):
         raise ModelUnavailable("The inference response was not a complete JSON proposal.") from None
 
+
+async def propose_analysis(
+    asset: dict, question: str, *, base_url: str, model: str, api_key: str = "",
+) -> dict:
+    """Ask the configured OpenAI-compatible service for a schema-only JSON proposal."""
+    if not _bounded_text(question, _MAX_QUESTION) or not question.strip():
+        raise ValueError("Enter a nonempty question within the length limit.")
+    columns = _asset_columns(asset)
+    title = asset.get("title")
+    if not _bounded_text(title, _MAX_FIELD) or not title.strip():
+        raise ValueError("The asset has no valid catalog title.")
+    catalog = {
+        "title": title,
+        "columns": [
+            {"name": col.name, "type": col.kind, "label": col.label, "unit": col.unit, "aggregatable": col.aggregatable}
+            for col in columns
+        ],
+    }
+    proposal = await request_model_json(
+        _MODEL_INSTRUCTIONS, {"catalog": catalog, "question": question.strip()},
+        base_url=base_url, model=model, api_key=api_key,
+    )
     if not isinstance(proposal, dict) or set(proposal) != {"plan", "clarification"}:
         raise ValueError("The model returned an invalid proposal.")
     plan_data, clarification = proposal["plan"], proposal["clarification"]

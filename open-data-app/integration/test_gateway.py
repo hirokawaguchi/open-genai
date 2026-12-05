@@ -27,6 +27,16 @@ def test_authenticated_open_data_workflow(tmp_path, monkeypatch):
     monkeypatch.setattr(gateway.intauth, "SECRET", secret)
     monkeypatch.setattr(gateway, "RAG_API_KEY", "integration-key")
     monkeypatch.setattr(gateway, "OPEN_DATA_APP_URL", "http://open-data-app:8026")
+    monkeypatch.setattr(gateway, "OPEN_DATA_MODEL", "test-provider")
+    monkeypatch.setenv("OPEN_DATA_MODEL", "test-provider")
+    monkeypatch.setattr(gateway.policy, "is_model_allowed", lambda *_args: True)
+    monkeypatch.setattr(gateway.ngwords, "check", lambda *_args: (False, None))
+
+    async def propose_queries(question, **_options):
+        assert question == "月ごとの住民数を知りたい"
+        return ["人口", "世帯数"]
+
+    monkeypatch.setattr(service, "propose_queries", propose_queries)
     monkeypatch.setattr(gateway.audit, "record_access", lambda *args, **kwargs: None)
     monkeypatch.setattr(store, "DB_PATH", str(tmp_path / "teams.db"))
     monkeypatch.setattr(gateway.sessions, "DB_PATH", str(tmp_path / "sessions.db"))
@@ -65,6 +75,17 @@ def test_authenticated_open_data_workflow(tmp_path, monkeypatch):
             assert cfg.json() == {"enabled": True, "canExportMetrics": False}
             catalog = await client.get(f"{API}/datasets", params={"q": "人口"}, headers=member)
             assert catalog.json()["items"][0]["id"] == "sample-population"
+            natural_path = f"{API}/catalog/search"
+            question = {"question": "月ごとの住民数を知りたい"}
+            assert (await client.post(natural_path, json=question)).status_code == 401
+            natural = await client.post(natural_path, headers=member, json=question)
+            assert [item["id"] for item in natural.json()["items"]] == ["sample-population"]
+            with monkeypatch.context() as blocked:
+                blocked.setattr(gateway.policy, "is_model_allowed", lambda *_args: False)
+                assert (await client.post(natural_path, headers=member, json=question)).status_code == 403
+            with monkeypatch.context() as blocked:
+                blocked.setattr(gateway.ngwords, "check", lambda *_args: (True, "blocked"))
+                assert (await client.post(natural_path, headers=member, json=question)).status_code == 403
 
             resource = "sample-population-csv"
             original = await client.get(f"{API}/resources/{resource}/file", headers=member)
@@ -98,6 +119,8 @@ def test_authenticated_open_data_workflow(tmp_path, monkeypatch):
             assert (await client.get(f"{API}/datasets", headers=member)).status_code == 409
             switched = {**member, "x-open-data-scope": other}
             assert (await client.get(f"{API}/datasets", headers=switched)).json()["total"] == 0
+            assert (await client.post(natural_path, headers=member, json=question)).status_code == 409
+            assert (await client.post(natural_path, headers=switched, json=question)).json()["items"] == []
             assert (await client.get(f"{API}/resources/{resource}/file", headers=switched)).status_code == 404
             store.update_tenant(other, features={"open-data": False})
             assert (await client.get(f"{API}/config", headers=switched)).json()["enabled"] is False

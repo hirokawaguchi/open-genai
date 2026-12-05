@@ -620,6 +620,38 @@ class Catalog:
                 result["items"] = [json.loads(row[0]) for row in rows]
         return result
 
+    def search_natural(self, queries: list[str], limit: int = 10) -> dict:
+        """Rank keyword variants against one consistent active snapshot."""
+        limit = min(max(int(limit), 1), 100)
+        variants = list(dict.fromkeys(
+            tuple(dict.fromkeys(_normalize(query).split())) for query in queries
+        ))
+        variants = [terms for terms in variants if terms]
+        result = {"items": [], "hasMore": False, "version": ""}
+        with self._read() as conn:
+            if conn is None:
+                return result
+            active = conn.execute("SELECT version FROM active_snapshot WHERE singleton = 1").fetchone()
+            if active:
+                result["version"] = active[0]
+            if variants:
+                # The earlier, more specific variants outrank the broad fallback variants.
+                weights = []
+                params = []
+                for index, terms in enumerate(variants):
+                    tests = " AND ".join("instr(normalized_text, ?) > 0" for _ in terms)
+                    weights.append(f"(CASE WHEN {tests} THEN {1 << (len(variants) - index - 1)} ELSE 0 END)")
+                    params.extend(terms)
+                score = " + ".join(weights)
+                rows = conn.execute(
+                    f"SELECT document FROM (SELECT document, title_sort, id, {score} AS score FROM datasets)"
+                    " WHERE score > 0 ORDER BY score DESC, title_sort, id LIMIT ?",
+                    (*params, limit + 1),
+                ).fetchall()
+                result["hasMore"] = len(rows) > limit
+                result["items"] = [json.loads(row[0]) for row in rows[:limit]]
+        return result
+
     def detail(self, dataset_id: str) -> dict | None:
         with self._read() as conn:
             row = conn.execute("SELECT document FROM datasets WHERE id = ?", (dataset_id,)).fetchone() if conn else None

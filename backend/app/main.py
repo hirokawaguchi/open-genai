@@ -1042,7 +1042,7 @@ OPEN_DATA_SEED: dict[str, Any] = {
     "description": "公開データを探し、出典付きで集計し、表を機械判読しやすく整えます。",
     "howToUse": (
         "## 使い方\n\n"
-        "- カタログではキーワードやファイル形式で公開データを探せます。\n"
+        "- カタログでキーワードや自然文から公開資料を探し、出典を確認して分析に進めます。\n"
         "- データ解析では質問から提案された条件を確認し、または自分で選んで集計します。\n"
         "- データ整形では変換前後の差分を確認してから CSV を出力します。\n"
         "- 管理者は試用結果を出力できます。"
@@ -7265,7 +7265,7 @@ _OPEN_DATA_READ = re.compile(
     r"|resources/[A-Za-z0-9][A-Za-z0-9_.-]{0,119}/file|trial/(?:events\.csv|evidence\.zip))"
 )
 _OPEN_DATA_WRITE = frozenset({
-    "analysis/propose", "analysis/run", "analysis/export",
+    "catalog/search", "analysis/propose", "analysis/run", "analysis/export",
     "cleaning/preview", "cleaning/export", "trial/events",
 })
 
@@ -7311,16 +7311,18 @@ async def proxy_open_data(op: str, request: Request) -> Response:
                 return JSONResponse({"error": "入力が大きすぎます。"}, status_code=413)
             body.extend(part)
         headers["content-type"] = "application/json"
-    if op == "analysis/propose":
+    if op in {"catalog/search", "analysis/propose"}:
         if OPEN_DATA_MODEL and not policy.is_model_allowed(
             _user_scope_ids(claims), _is_system_admin(claims), OPEN_DATA_MODEL, scope,
         ):
-            return _forbidden("自然文解析用のモデルはこの棟では利用できません。")
+            return _forbidden("自然文機能のモデルはこの棟では利用できません。")
         try:
             proposal = json.loads(body)
         except (ValueError, RecursionError):
             return JSONResponse({"error": "質問の形式を確認してください。"}, status_code=422)
-        question = proposal.get("question") if isinstance(proposal, dict) else None
+        if not isinstance(proposal, dict):
+            return JSONResponse({"error": "質問の形式を確認してください。"}, status_code=422)
+        question = proposal.get("question")
         if isinstance(question, str) and len(question) <= 500:
             blocked, _ = ngwords.check(question, scope)
             if blocked:

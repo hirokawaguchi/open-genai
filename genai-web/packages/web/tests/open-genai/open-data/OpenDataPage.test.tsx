@@ -171,6 +171,52 @@ describe('OpenDataPage', () => {
     });
   });
 
+  it('searches by question, shows real catalog detail and carries the question into analysis', async () => {
+    const question = '地域ごとの住民数を折れ線で比べたい';
+    api.post.mockResolvedValue({
+      data: { items: [dataset], queries: ['人口'], hasMore: false, version: 'v1' },
+    });
+    renderPage();
+    const search = within(await screen.findByRole('region', { name: '自然文で資料を探す' }));
+    enter('探したい資料や分析したいこと', question);
+    fireEvent.click(search.getByRole('button', { name: '自然文で検索' }));
+    expect(await search.findByText('検索に使った語句：人口')).toBeTruthy();
+    expect(api.post).toHaveBeenCalledWith('open-data/catalog/search', { question }, scope);
+    fireEvent.click(search.getByRole('button', { name: '公開統計の詳細' }));
+    expect(await search.findByRole('link', { name: /出典ページ/ })).toHaveProperty(
+      'href',
+      'https://example.jp/data',
+    );
+    expect(search.queryByRole('button', { name: /この資料を分析/ })).toBeNull();
+    fireEvent.click(search.getByRole('button', { name: '次のファイル一覧' }));
+    fireEvent.click(await search.findByRole('button', { name: /この資料を分析/ }));
+    const tab = screen.getByRole('tab', { name: '分析' });
+    expect(tab.getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(tab);
+    expect(await screen.findByLabelText('対象ファイル')).toHaveProperty('value', resource.id);
+    expect(screen.getByLabelText('自然文で集計案を作る（任意）')).toHaveProperty('value', question);
+    expect(api.post).toHaveBeenCalledTimes(1); // No inference or aggregation before confirmation.
+  });
+
+  it('leaves keyword search available on natural search failure and supports retry', async () => {
+    api.post
+      .mockRejectedValueOnce(new ApiError(503, { detail: 'offline' }))
+      .mockResolvedValueOnce({ data: { items: [], queries: [], hasMore: false, version: 'v1' } });
+    renderPage();
+    const search = within(await screen.findByRole('region', { name: '自然文で資料を探す' }));
+    enter('探したい資料や分析したいこと', '何がありますか');
+    const submit = search.getByRole('button', { name: '自然文で検索' });
+    fireEvent.click(submit);
+    expect(await search.findByText(/下のキーワード検索も利用できます/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: '検索', exact: true })).toHaveProperty(
+      'disabled',
+      false,
+    );
+    fireEvent.click(submit);
+    expect(await search.findByText(/資料のテーマを特定できませんでした/)).toBeTruthy();
+    expect(search.queryByText(/下のキーワード検索も利用できます/)).toBeNull();
+  });
+
   it('keeps proposals editable, runs separately, and exports the last executed plan', async () => {
     const proposedPlan = {
       operation: 'sum',
@@ -322,7 +368,12 @@ describe('OpenDataPage', () => {
     api.post.mockResolvedValue({ data: { recorded: true } });
     renderPage();
     fireEvent.click(await screen.findByText('試用結果の記録（任意）'));
-    enter('課題コード（英字で始まる半角英数字）', 'C01');
+    enter('比較区分', 'natural');
+    enter('対象機能', 'analysis');
+    expect(screen.getByLabelText('比較区分')).toHaveProperty('value', 'pilot');
+    enter('対象機能', 'catalog');
+    enter('比較区分', 'natural');
+    enter('課題コード（英字で始まる半角英数字・ハイフン・下線）', 'Find-01');
     enter('結果', 'success');
     enter('合計所要時間（秒）', '15');
     enter('うち手直し時間（秒）', '2');
@@ -332,8 +383,8 @@ describe('OpenDataPage', () => {
       'open-data/trial/events',
       {
         feature: 'catalog',
-        variant: 'pilot',
-        taskCode: 'C01',
+        variant: 'natural',
+        taskCode: 'Find-01',
         success: true,
         elapsedSeconds: 15,
         reworkSeconds: 2,

@@ -18,7 +18,7 @@ class TrialEvent(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     feature: Literal["catalog", "analysis", "cleaning"]
-    variant: Literal["current", "pilot", "raw", "api"]
+    variant: Literal["current", "pilot", "raw", "api", "natural"]
     taskCode: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,23}$")
     success: bool
     elapsedSeconds: float = Field(ge=0, le=14400, allow_inf_nan=False)
@@ -26,8 +26,8 @@ class TrialEvent(BaseModel):
 
     @model_validator(mode="after")
     def valid_comparison(self) -> TrialEvent:
-        if self.feature != "catalog" and self.variant in {"raw", "api"}:
-            raise ValueError("未整備・API の比較はカタログ専用です。")
+        if self.feature != "catalog" and self.variant not in {"current", "pilot"}:
+            raise ValueError("選択した比較区分はカタログ専用です。")
         if self.reworkSeconds > self.elapsedSeconds:
             raise ValueError("手直し時間は合計所要時間を超えられません。")
         return self

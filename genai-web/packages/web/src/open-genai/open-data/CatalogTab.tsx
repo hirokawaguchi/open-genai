@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { Button } from '@/components/ui/dads/Button';
 import { useMyTenants } from '@/open-genai/tenants/useTenants';
-import type { DatasetQuery } from './types';
+import type { AnalysisStart, Dataset, DatasetQuery, NaturalSearchResult } from './types';
 import {
   buttonsStyle,
   ErrorMessage,
@@ -15,12 +15,23 @@ import {
   SourceInfo,
   useOpenDataAction,
 } from './ui';
-import { downloadResource, useOpenDataDataset, useOpenDataDatasets } from './useOpenData';
+import {
+  downloadResource,
+  searchCatalogNaturally,
+  useOpenDataDataset,
+  useOpenDataDatasets,
+} from './useOpenData';
 
 const PAGE_SIZE = 20;
 const INITIAL_QUERY: DatasetQuery = { q: '', category: '', format: '', year: '', normalized: true };
 
-const DatasetDetail = ({ id }: { id: string }) => {
+const DatasetDetail = ({
+  id,
+  onAnalyze,
+}: {
+  id: string;
+  onAnalyze: (resourceId: string) => void;
+}) => {
   const { activeTenantId } = useMyTenants();
   const [offset, setOffset] = useState(0);
   const detail = useOpenDataDataset(id, offset, PAGE_SIZE);
@@ -62,6 +73,17 @@ const DatasetDetail = ({ id }: { id: string }) => {
               ) : (
                 <span className='text-sm text-solid-gray-700'>承認済みファイルなし</span>
               )}
+              {resource.hasFile && resource.analysisEnabled && (
+                <Button
+                  type='button'
+                  size='sm'
+                  variant='outline'
+                  aria-label={`${resource.title}：この資料を分析`}
+                  onClick={() => onAnalyze(resource.id)}
+                >
+                  この資料を分析
+                </Button>
+              )}
             </div>
           </li>
         ))}
@@ -100,7 +122,138 @@ const DatasetDetail = ({ id }: { id: string }) => {
   );
 };
 
-export const CatalogTab = () => {
+const DatasetList = ({
+  datasets,
+  selected,
+  onSelect,
+  onAnalyze,
+}: {
+  datasets: Dataset[];
+  selected: string;
+  onSelect: (id: string) => void;
+  onAnalyze: (resourceId: string) => void;
+}) => (
+  <ul className='divide-y divide-solid-gray-300 rounded-8 border border-solid-gray-300'>
+    {datasets.map((dataset) => (
+      <li key={dataset.id} className='flex flex-wrap items-center justify-between gap-3 p-3'>
+        <div className='min-w-0'>
+          <p className='break-words font-semibold'>{dataset.title}</p>
+          <p className='text-sm text-solid-gray-700'>
+            {[dataset.category, dataset.year].filter(Boolean).join('・')}
+          </p>
+        </div>
+        <Button
+          size='sm'
+          type='button'
+          variant='outline'
+          aria-label={`${dataset.title}の詳細`}
+          aria-expanded={selected === dataset.id}
+          onClick={() => onSelect(selected === dataset.id ? '' : dataset.id)}
+        >
+          {selected === dataset.id ? '詳細を閉じる' : '詳細を見る'}
+        </Button>
+        {selected === dataset.id && (
+          <div className='w-full'>
+            <DatasetDetail id={dataset.id} onAnalyze={onAnalyze} />
+          </div>
+        )}
+      </li>
+    ))}
+  </ul>
+);
+
+const NaturalSearch = ({ onAnalyze }: { onAnalyze: (start: AnalysisStart) => void }) => {
+  const { activeTenantId } = useMyTenants();
+  const heading = useId();
+  const [question, setQuestion] = useState('');
+  const [answer, setAnswer] = useState<{ question: string; result: NaturalSearchResult }>();
+  const [selected, setSelected] = useState('');
+  const action = useOpenDataAction();
+  const { pending } = action;
+
+  return (
+    <section aria-labelledby={heading} className={`${panelStyle} space-y-3`}>
+      <h3 id={heading} className='font-bold'>
+        自然文で資料を探す
+      </h3>
+      <form
+        className='space-y-3'
+        onSubmit={(event) => {
+          event.preventDefault();
+          const text = question.trim();
+          if (!text || pending) return;
+          void action.run('資料を探しています…', async () => {
+            setAnswer(undefined);
+            setSelected('');
+            setAnswer({
+              question: text,
+              result: await searchCatalogNaturally(text, activeTenantId),
+            });
+          });
+        }}
+      >
+        <Field label='探したい資料や分析したいこと'>
+          <textarea
+            className={inputStyle}
+            rows={2}
+            maxLength={500}
+            placeholder='例：海外から来た観光客の宿泊人数を年ごとに比べたい'
+            value={question}
+            disabled={Boolean(pending)}
+            onChange={(event) => {
+              setQuestion(event.target.value);
+              setAnswer(undefined);
+              setSelected('');
+              action.setError('');
+            }}
+          />
+        </Field>
+        <p className='text-sm'>
+          質問は検索用のAIに送られます。個人情報や非公開の情報は入力しないでください。
+        </p>
+        <Button
+          type='submit'
+          size='sm'
+          variant='solid-fill'
+          disabled={!question.trim() || Boolean(pending)}
+        >
+          自然文で検索
+        </Button>
+      </form>
+      {pending && <p role='status'>{pending}</p>}
+      <ErrorMessage>
+        {action.error && `${action.error} 下のキーワード検索も利用できます。`}
+      </ErrorMessage>
+      {answer && (
+        <>
+          <p role='status'>
+            {answer.result.items.length
+              ? `候補 ${answer.result.items.length} 件${answer.result.hasMore ? '（上位のみ表示）' : ''}`
+              : answer.result.queries.length
+                ? '一致する資料がありません。質問を変えるか、キーワード検索をお試しください。'
+                : '資料のテーマを特定できませんでした。探したい統計や分野を具体的に入力してください。'}
+            {answer.result.version && `・カタログ版：${answer.result.version}`}
+          </p>
+          {answer.result.queries.length > 0 && (
+            <p className='break-words text-sm'>
+              検索に使った語句：{answer.result.queries.join(' ／ ')}
+            </p>
+          )}
+          {answer.result.items.length > 0 && (
+            <DatasetList
+              datasets={answer.result.items}
+              selected={selected}
+              onSelect={setSelected}
+              onAnalyze={(resourceId) => onAnalyze({ resourceId, question: answer.question })}
+            />
+          )}
+        </>
+      )}
+    </section>
+  );
+};
+
+export const CatalogTab = ({ onAnalyze }: { onAnalyze: (start: AnalysisStart) => void }) => {
   const [draft, setDraft] = useState(INITIAL_QUERY);
   const [query, setQuery] = useState(INITIAL_QUERY);
   const [offset, setOffset] = useState(0);
@@ -135,6 +288,7 @@ export const CatalogTab = () => {
   return (
     <div className='space-y-5'>
       <h2 className='text-xl font-bold'>カタログ検索</h2>
+      <NaturalSearch onAnalyze={onAnalyze} />
       <form
         className={`${panelStyle} space-y-4`}
         onSubmit={(e) => {
@@ -218,36 +372,12 @@ export const CatalogTab = () => {
           {catalog.data.items.length === 0 ? (
             <p>条件に一致する資料がありません。</p>
           ) : (
-            <ul className='divide-y divide-solid-gray-300 rounded-8 border border-solid-gray-300'>
-              {catalog.data.items.map((dataset) => (
-                <li
-                  key={dataset.id}
-                  className='flex flex-wrap items-center justify-between gap-3 p-3'
-                >
-                  <div className='min-w-0'>
-                    <p className='break-words font-semibold'>{dataset.title}</p>
-                    <p className='text-sm text-solid-gray-700'>
-                      {[dataset.category, dataset.year].filter(Boolean).join('・')}
-                    </p>
-                  </div>
-                  <Button
-                    size='sm'
-                    type='button'
-                    variant='outline'
-                    aria-label={`${dataset.title}の詳細`}
-                    aria-expanded={selected === dataset.id}
-                    onClick={() => setSelected(selected === dataset.id ? '' : dataset.id)}
-                  >
-                    {selected === dataset.id ? '詳細を閉じる' : '詳細を見る'}
-                  </Button>
-                  {selected === dataset.id && (
-                    <div className='w-full'>
-                      <DatasetDetail key={dataset.id} id={dataset.id} />
-                    </div>
-                  )}
-                </li>
-              ))}
-            </ul>
+            <DatasetList
+              datasets={catalog.data.items}
+              selected={selected}
+              onSelect={setSelected}
+              onAnalyze={(resourceId) => onAnalyze({ resourceId, question: '' })}
+            />
           )}
           {(catalog.data.offset > 0 || catalog.data.total > catalog.data.limit) && (
             <nav aria-label='カタログのページ切り替え' className={buttonsStyle}>

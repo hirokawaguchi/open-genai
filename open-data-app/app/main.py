@@ -15,13 +15,15 @@ from fastapi import Depends, FastAPI, HTTPException, Path as PathParam, Query, R
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
 
 from . import ods, trial
 from .access import Actor, actor, scope_dir, signing_secret
 from .analysis import AnalysisPlan, ModelUnavailable, csv_bytes, propose_analysis, run_analysis
 from .catalog import Catalog, CatalogError
 from .cleaning import CleaningOptions, inspect_cleaning
-from .contracts import DatasetDetail, DatasetPage
+from .contracts import DatasetDetail, DatasetPage, NaturalSearchResult
+from .natural_search import propose_queries
 
 APP_NAME = "Open GENAI Open Data"
 ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$"
@@ -56,6 +58,12 @@ class ResourceRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     resourceId: str = Field(pattern=ID_PATTERN)
+
+
+class NaturalSearchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    question: str = Field(min_length=1, max_length=500)
 
 
 class ProposalRequest(ResourceRequest):
@@ -135,6 +143,16 @@ def _summary(item: dict) -> dict:
     }
 
 
+def _model_options() -> dict[str, str]:
+    return {
+        "model": os.environ.get("OPEN_DATA_MODEL", "").strip(),
+        "base_url": os.environ.get("OPEN_DATA_OPENAI_BASE_URL") or (
+            os.environ.get("OLLAMA_BASE_URL", "http://host.docker.internal:11434").rstrip("/") + "/v1"
+        ),
+        "api_key": os.environ.get("OPEN_DATA_OPENAI_API_KEY", ""),
+    }
+
+
 @app.get("/datasets", response_model=DatasetPage)
 def datasets(
     who: Scope,
@@ -149,6 +167,19 @@ def datasets(
     page = _catalog(who).search(q, category, format, year, offset, limit, normalized=normalized)
     page["items"] = [_summary(item) for item in page["items"]]
     return page
+
+
+@app.post("/catalog/search", response_model=NaturalSearchResult)
+async def natural_search(body: NaturalSearchRequest, who: Scope) -> dict:
+    question = body.question.strip()
+    if not question:
+        raise HTTPException(422, "探したい資料を入力してください。")
+    try:
+        queries = await propose_queries(question, **_model_options())
+    except ModelUnavailable:
+        raise HTTPException(503, "自然文検索を利用できません。キーワードで検索できます。") from None
+    result = await run_in_threadpool(_catalog(who).search_natural, queries)
+    return {**result, "items": [_summary(item) for item in result["items"]], "queries": queries}
 
 
 @app.get("/datasets/{dataset_id}", response_model=DatasetDetail)
@@ -191,21 +222,15 @@ def resource_file(resource_id: ResourceId, who: Scope) -> FileResponse:
 
 @app.post("/analysis/propose")
 async def proposal(body: ProposalRequest, who: Scope) -> dict:
-    model = os.environ.get("OPEN_DATA_MODEL", "").strip()
-    if not model:
+    options = _model_options()
+    if not options["model"]:
         raise HTTPException(503, "自然文解析用のモデルが未設定です。選択式で集計できます。")
     # ファイル内容はモデルに送らない。確認と型検証は実行時にも行う。
     item = _catalog(who).asset(body.resourceId)
     if not item or not item.get("analysisEnabled"):
         raise HTTPException(404, "集計できる公開データを選んでください。")
-    base = os.environ.get("OPEN_DATA_OPENAI_BASE_URL") or (
-        os.environ.get("OLLAMA_BASE_URL", "http://host.docker.internal:11434").rstrip("/") + "/v1"
-    )
     try:
-        return await propose_analysis(
-            item, body.question, base_url=base, model=model,
-            api_key=os.environ.get("OPEN_DATA_OPENAI_API_KEY", ""),
-        )
+        return await propose_analysis(item, body.question, **options)
     except ModelUnavailable:
         raise HTTPException(503, "自然文解析を利用できません。条件を選んで集計できます。") from None
     except ValueError as exc:

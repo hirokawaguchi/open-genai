@@ -44,3 +44,10 @@ class DatasetPage(BaseModel):
     offset: int
     limit: int
     version: str
+
+
+class NaturalSearchResult(BaseModel):
+    items: list[DatasetSummary]
+    queries: list[str]
+    hasMore: bool
+    version: str

@@ -9,6 +9,7 @@ import { AnalysisTab } from './AnalysisTab';
 import { CatalogTab } from './CatalogTab';
 import { CleaningTab } from './CleaningTab';
 import { TrialSection } from './TrialSection';
+import type { AnalysisStart } from './types';
 import { Loading, RequestError } from './ui';
 import { useOpenDataAssets, useOpenDataConfig } from './useOpenData';
 
@@ -26,6 +27,7 @@ const OpenDataWorkspace = ({ canExportMetrics }: { canExportMetrics: boolean }) 
   const instance = useId();
   const [active, setActive] = useState<Tab>('catalog');
   const [visited, setVisited] = useState<Tab[]>(['catalog']);
+  const [handoff, setHandoff] = useState<{ start: AnalysisStart; revision: number }>();
   const assets = useOpenDataAssets(visited.includes('analysis') || visited.includes('cleaning'));
   const selectTab = (next: Tab) => {
     setActive(next);
@@ -33,6 +35,13 @@ const OpenDataWorkspace = ({ canExportMetrics }: { canExportMetrics: boolean }) 
   };
   const tabId = (tab: Tab) => `${instance}-${tab}-tab`;
   const panelId = (tab: Tab) => `${instance}-${tab}-panel`;
+  const openAnalysis = (start: AnalysisStart) => {
+    setHandoff((previous) => ({ start, revision: (previous?.revision ?? 0) + 1 }));
+    if (assets.data || assets.error) void assets.mutate();
+    selectTab('analysis');
+    // Both tab buttons are mounted even when the analysis panel is hidden.
+    document.getElementById(tabId('analysis'))?.focus();
+  };
   const onTabKey = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     let target: number;
     switch (event.key) {
@@ -96,12 +105,16 @@ const OpenDataWorkspace = ({ canExportMetrics }: { canExportMetrics: boolean }) 
         >
           {visited.includes(id) &&
             (id === 'catalog' ? (
-              <CatalogTab />
+              <CatalogTab onAnalyze={openAnalysis} />
             ) : assets.error ? (
               <RequestError error={assets.error} retry={() => void assets.mutate()} />
             ) : assets.data ? (
               id === 'analysis' ? (
-                <AnalysisTab assets={assets.data.items} />
+                <AnalysisTab
+                  key={handoff?.revision}
+                  assets={assets.data.items}
+                  start={handoff?.start}
+                />
               ) : (
                 <CleaningTab assets={assets.data.items} />
               )
@@ -135,7 +148,7 @@ export const OpenDataPage = () => {
           fallbackDescription={APP_DESCRIPTION}
           fallbackHowTo={
             <p>
-              カタログで公開資料と出典を確認できます。分析の集計案やデータ整形のプレビューは、内容を確認してから実行・ダウンロードしてください。
+              カタログではキーワードや自然文で公開資料を探し、出典を確認して分析に進めます。集計案や整形のプレビューは、内容を確認してから実行・ダウンロードしてください。
             </p>
           }
         />

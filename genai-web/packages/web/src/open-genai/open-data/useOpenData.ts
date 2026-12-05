@@ -12,6 +12,7 @@ import type {
   DatasetDetail,
   DatasetPage,
   DatasetQuery,
+  NaturalSearchResult,
   OpenDataConfig,
   Resource,
   TrialEvent,
@@ -108,6 +109,9 @@ export const useOpenDataAssets = (enabled: boolean) => {
 
 const post = <T>(path: string, body: unknown, scope?: string) =>
   teamApi.post<T>(`${BASE}/${path}`, body, forScope(scope)).then((response) => response.data);
+
+export const searchCatalogNaturally = (question: string, scope?: string) =>
+  post<NaturalSearchResult>('catalog/search', { question }, scope);
 
 export const proposeAnalysis = (resourceId: string, question: string, scope?: string) =>
   post<AnalysisProposal>('analysis/propose', { resourceId, question }, scope);

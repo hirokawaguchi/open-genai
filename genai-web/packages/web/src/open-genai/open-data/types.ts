@@ -49,6 +49,15 @@ export type DatasetPage = {
   version?: string;
 };
 
+export type NaturalSearchResult = {
+  items: Dataset[];
+  queries: string[];
+  hasMore: boolean;
+  version: string;
+};
+
+export type AnalysisStart = { resourceId: string; question: string };
+
 export type AssetColumn = {
   name: string;
   type: string;
@@ -163,7 +172,7 @@ export type CleaningPreview = {
 
 export type TrialEvent = {
   feature: 'catalog' | 'analysis' | 'cleaning';
-  variant: 'current' | 'pilot' | 'raw' | 'api';
+  variant: 'current' | 'pilot' | 'raw' | 'api' | 'natural';
   taskCode: string;
   success: boolean;
   elapsedSeconds: number;

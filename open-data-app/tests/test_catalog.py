@@ -109,6 +109,22 @@ def test_search_normalization_and_paging(snapshot):
     assert catalog.search(offset=2)["items"] == []
 
 
+def test_natural_search_ranks_specific_matches_and_limits_candidates(snapshot):
+    manifest, db = snapshot
+    import_snapshot(db, manifest)
+    catalog = Catalog(db)
+    queries = [" ｻﾝﾌﾟﾙ　施設 ", "サンプル", "サンプル 施設"]
+    all_matches = catalog.search_natural(queries)
+    assert [row["id"] for row in all_matches["items"]] == ["sample-facilities", _POPULATION]
+    assert all_matches["version"] == "sample-2025-04-04"
+    assert all_matches["hasMore"] is False
+    first = catalog.search_natural(queries, limit=1)
+    assert first["items"] == all_matches["items"][:1] and first["hasMore"] is True
+    assert catalog.search_natural(["施設 人口とは無関係"])["items"] == []
+    assert catalog.search_natural(["' OR 1 = 1 --"])["items"] == []
+    assert catalog.search_natural([])["items"] == []
+
+
 def test_separate_scope_and_empty_database(snapshot):
     manifest, db = snapshot
     other = db.with_name("tenant-two.db")

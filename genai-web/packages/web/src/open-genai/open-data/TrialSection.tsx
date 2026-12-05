@@ -24,6 +24,7 @@ const VARIANTS: Record<TrialEvent['variant'], string> = {
   pilot: '試用版',
   raw: '表記ゆれを吸収しないカタログ検索',
   api: 'カタログ API',
+  natural: '自然文カタログ検索',
 };
 const MAX_SECONDS = 14_400;
 
@@ -51,7 +52,7 @@ export const TrialSection = ({ canExportMetrics }: { canExportMetrics: boolean }
             const elapsedSeconds = Number(elapsed);
             const reworkSeconds = Number(rework);
             if (
-              !/^[A-Za-z][A-Za-z0-9]{0,23}$/.test(taskCode) ||
+              !/^[A-Za-z][A-Za-z0-9_-]{0,23}$/.test(taskCode) ||
               !elapsed ||
               !rework ||
               !result ||
@@ -96,7 +97,7 @@ export const TrialSection = ({ canExportMetrics }: { canExportMetrics: boolean }
                   onChange={(e) => {
                     const next = e.target.value as TrialEvent['feature'];
                     setFeature(next);
-                    if (next !== 'catalog' && (variant === 'api' || variant === 'raw')) {
+                    if (next !== 'catalog' && variant !== 'current' && variant !== 'pilot') {
                       setVariant('pilot');
                     }
                   }}
@@ -123,16 +124,16 @@ export const TrialSection = ({ canExportMetrics }: { canExportMetrics: boolean }
                     ))}
                 </select>
               </Field>
-              <Field label='課題コード（英字で始まる半角英数字）'>
+              <Field label='課題コード（英字で始まる半角英数字・ハイフン・下線）'>
                 <input
                   className={inputStyle}
                   value={taskCode}
                   onChange={(e) => setTaskCode(e.target.value)}
                   required
-                  pattern='[A-Za-z][A-Za-z0-9]{0,23}'
+                  pattern={'[A-Za-z][A-Za-z0-9_\\-]{0,23}'}
                   maxLength={24}
                   autoComplete='off'
-                  placeholder='例：C01'
+                  placeholder='例：Find-01'
                 />
               </Field>
               <Field label='結果'>

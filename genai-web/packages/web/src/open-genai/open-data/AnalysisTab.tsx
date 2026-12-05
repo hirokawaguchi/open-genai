@@ -6,6 +6,7 @@ import {
   type AnalysisPlan,
   type AnalysisRequest,
   type AnalysisResult,
+  type AnalysisStart,
   type Asset,
   type AssetColumn,
   CHARTS,
@@ -159,12 +160,12 @@ const ResultChart = ({
   );
 };
 
-export const AnalysisTab = ({ assets }: { assets: Asset[] }) => {
+export const AnalysisTab = ({ assets, start }: { assets: Asset[]; start?: AnalysisStart }) => {
   const { activeTenantId } = useMyTenants();
   const available = assets.filter((asset) => asset.analysisEnabled);
-  const [resourceId, setResourceId] = useState('');
+  const [resourceId, setResourceId] = useState(start?.resourceId ?? '');
   const asset = available.find((item) => item.id === resourceId);
-  const [question, setQuestion] = useState('');
+  const [question, setQuestion] = useState(start?.question ?? '');
   const [draft, setDraft] = useState<PlanDraft>({ ...EMPTY_PLAN, filters: [] });
   const [proposalMessage, setProposalMessage] = useState('');
   const [result, setResult] = useState<{ data: AnalysisResult; request: AnalysisRequest }>();
@@ -199,6 +200,11 @@ export const AnalysisTab = ({ assets }: { assets: Asset[] }) => {
               setProposalMessage('');
             }}
           />
+          {resourceId && !asset && (
+            <p role='status'>
+              選んだ資料を分析できません。利用可能なファイルを選び直してください。
+            </p>
+          )}
           {asset && (
             <>
               <SourceInfo source={asset} />
