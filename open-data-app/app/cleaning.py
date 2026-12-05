@@ -35,6 +35,7 @@ MAX_ZIP_RATIO = 300
 MAX_XML_ELEMENTS = 400_000
 MAX_ROWS = 10_000
 MAX_COLUMNS = 256
+_XLSX_LAST_COLUMN = 16_384  # XFD, the end of the worksheet's column settings.
 MAX_CELLS = 120_000
 MAX_CELL_CHARS = 32_767
 MAX_SHEETS = 20
@@ -49,6 +50,9 @@ HARUNOBU_REVISION = "bf1ae3fd587528cd4390454cb2d9e3dccab86e1e"
 _MAIN_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _REL_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
 _WORKSHEET_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
+_PRINTER_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/printerSettings"
+_PACKAGE_REL_NS = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+_PRINTER_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings"
 _XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
 _WORKBOOK_TYPE = re.compile(r"(?:spreadsheetml\.(?:sheet|template)\.main|ms-excel\.\w+\.macroEnabled\.main)", re.I)
 _PART = re.compile(
@@ -57,6 +61,8 @@ _PART = re.compile(
     r"xl/(?:worksheets/sheet|theme/theme)[1-9][0-9]*\.xml"
 )
 _SHEET_PART = re.compile(r"xl/worksheets/sheet[1-9][0-9]*\.xml")
+_SHEET_RELS_PART = re.compile(r"xl/worksheets/_rels/(sheet[1-9][0-9]*\.xml)\.rels")
+_PRINTER_PART = re.compile(r"xl/printerSettings/printerSettings[1-9][0-9]*\.bin")
 _NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?")
 _BAD_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _INVALID_SHEET_NAME = re.compile(r"[\[\]:*?/\\]")
@@ -225,6 +231,7 @@ class _SheetScan:
     cols: int = 0
     values: dict[str, str] = field(default_factory=dict)
     merges: list[str] = field(default_factory=list)
+    printer_rel: str | None = None
     unsupported: bool = False
 
 
@@ -263,9 +270,18 @@ def _sheet_scan(root: ET.Element) -> _SheetScan:
                     or len(tags) != len(set(tags)) or not set(tags) <= {"is", "f", "v"}
                     or ("is" in tags and (cell_type != "inlineStr" or len(tags) != 1))):
                 scan.unsupported = True
+    # Excel may serialize a default width/style through XFD even for a small table.
+    # Column settings are one record per range; they do not expand the scanned cells.
     for dimensions in root.findall(f"{_MAIN_NS}cols/{_MAIN_NS}col"):
-        if not 1 <= int(dimensions.attrib["min"]) <= int(dimensions.attrib["max"]) <= MAX_COLUMNS:
-            raise _limit("XLSX の列設定が処理上限を超えています。")
+        left, right = int(dimensions.attrib["min"]), int(dimensions.attrib["max"])
+        if not 1 <= left <= right <= _XLSX_LAST_COLUMN:
+            raise ValueError("invalid worksheet column settings")
+        if right > MAX_COLUMNS and left <= scan.cols and dimensions.get("style", "0") != "0":
+            # A non-default column style covering used cells can change displayed values.
+            scan.unsupported = True
+    page_setup = root.find(_MAIN_NS + "pageSetup")
+    if page_setup is not None:
+        scan.printer_rel = page_setup.get(_REL_ID)
     for node in root.iter(_MAIN_NS + "mergeCell"):
         ref = node.attrib["ref"]
         left, top, right, bottom = range_boundaries(ref)
@@ -284,8 +300,23 @@ def _sheet_scan(root: ET.Element) -> _SheetScan:
     return scan
 
 
+def _printer_relationship(root: ET.Element) -> tuple[str, str]:
+    # Accept only worksheet print settings, never generic sheet relationships.
+    if root.tag != _PACKAGE_REL_NS + "Relationships" or len(root) != 1:
+        raise _CannotClean("xlsx_unsupported_part", "未対応のシート参照を含む XLSX は処理できません。")
+    link = root[0]
+    target = link.get("Target", "")
+    part = "xl/" + target[3:] if target.startswith("../") else target[1:] if target.startswith("/") else ""
+    if (link.tag != _PACKAGE_REL_NS + "Relationship" or link.get("Type") != _PRINTER_REL
+            or link.get("TargetMode", "Internal") != "Internal" or not _PRINTER_PART.fullmatch(part)):
+        raise _CannotClean("xlsx_unsupported_part", "印刷設定以外のシート参照は処理できません。")
+    return link.attrib["Id"], part
+
+
 def _xlsx_package(raw: bytes) -> dict[str, _SheetScan]:
     scans = {}
+    sheet_print_rels = {}
+    printer_parts = set()
     workbook = rels = manifest = None
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         entries = archive.infolist()
@@ -301,12 +332,18 @@ def _xlsx_package(raw: bytes) -> dict[str, _SheetScan]:
             seen.add(name)
             if info.is_dir() and name in {"_rels/", "docProps/", "xl/", "xl/_rels/", "xl/theme/", "xl/worksheets/"}:
                 continue
-            if not _PART.fullmatch(name):
+            sheet_rels = _SHEET_RELS_PART.fullmatch(name)
+            printer_part = _PRINTER_PART.fullmatch(name)
+            if not (_PART.fullmatch(name) or sheet_rels or printer_part):
                 raise _CannotClean("xlsx_unsupported_part", "注釈・画像・外部リンク等を含む未対応の XLSX 構成です。")
             with archive.open(info) as part:
                 content = part.read(MAX_XML_BYTES + 1)
             if len(content) != info.file_size or len(content) > MAX_XML_BYTES:
                 raise _limit("XLSX の XML サイズが不正か上限を超えています。")
+            if printer_part:
+                # Opaque print metadata is outside the CSV table. Do not decode it as XML.
+                printer_parts.add(name)
+                continue
             # Restrict XML to UTF-8 (optional BOM) before openpyxl sees it.
             decoded = content.decode("utf-8-sig")
             if "\x00" in decoded or re.search(r"""^<\?xml[^?]*encoding\s*=\s*['"](?!UTF-8['"]|UTF8['"])""",
@@ -315,6 +352,8 @@ def _xlsx_package(raw: bytes) -> dict[str, _SheetScan]:
             root = ET.fromstring(decoded, parser=ET.XMLParser(target=_BoundedTree(budget)))
             if name.endswith(".rels") and any(node.attrib.get("TargetMode") == "External" for node in root):
                 raise _CannotClean("xlsx_unsupported_part", "外部リンクを含む XLSX は処理できません。")
+            if sheet_rels:
+                sheet_print_rels["xl/worksheets/" + sheet_rels[1]] = _printer_relationship(root)
             if name == "xl/sharedStrings.xml" or _SHEET_PART.fullmatch(name):
                 if any(node.text and _XLSX_TEXT_ESCAPE.search(node.text) for node in root.iter(_MAIN_NS + "t")):
                     raise _CannotClean("xlsx_unsupported_text", "Excel 固有のエスケープを含む文字列は安全に変換できません。")
@@ -334,6 +373,21 @@ def _xlsx_package(raw: bytes) -> dict[str, _SheetScan]:
                 manifest = root
     if workbook is None or rels is None or manifest is None or not scans:
         raise ValueError("worksheet parts not present")
+    if ({part: scan.printer_rel for part, scan in scans.items() if scan.printer_rel is not None}
+            != {part: rel_id for part, (rel_id, _) in sheet_print_rels.items()}
+            or printer_parts != {target for _, target in sheet_print_rels.values()}):
+        raise ValueError("invalid worksheet print settings references")
+    if printer_parts:
+        typed_parts = set()
+        for node in manifest:
+            part = node.get("PartName", "").removeprefix("/")
+            if part in printer_parts:
+                if node.get("ContentType") != _PRINTER_TYPE:
+                    raise ValueError("invalid worksheet print settings content type")
+                typed_parts.add(part)
+        bin_defaults = {node.get("ContentType") for node in manifest if node.get("Extension", "").lower() == "bin"}
+        if not bin_defaults <= {_PRINTER_TYPE} or (not bin_defaults and typed_parts != printer_parts):
+            raise ValueError("invalid worksheet print settings content type")
     workbook_parts = [(node.attrib.get("ContentType"), node.attrib.get("PartName")) for node in manifest
                       if _WORKBOOK_TYPE.search(node.attrib.get("ContentType", ""))]
     if workbook_parts != [(_XLSX_TYPE, "/xl/workbook.xml")]:
@@ -473,6 +527,8 @@ def _read_xlsx(raw: bytes, options: CleaningOptions, state: _Inspection) -> list
         sheet = workbook[name]
         scan = scans[name]
         state.preview["sheet"] = name
+        if scan.printer_rel:
+            state.issue("xlsx_printer_settings", "CSV にはシートの印刷設定は含まれません。", name, blocking=False)
         if (sheet.sheet_format.zeroHeight or any(d.hidden or d.collapsed or d.height == 0 for d in sheet.row_dimensions.values())
                 or any(d.hidden or d.collapsed or d.width == 0 for d in sheet.column_dimensions.values())):
             raise _CannotClean("xlsx_hidden_cells", "非表示または折りたたまれた行・列があるシートは変換できません。", name)

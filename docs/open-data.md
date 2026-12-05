@@ -29,6 +29,8 @@ docker compose --profile open-data exec open-data-app \
 
 整形では原本を上書きしません。出力前に見出し・空行・列名変更や対象外の行を確認します。数式や意味を損ねる結合セル、型を安全に扱えない構造は指摘し、CSV 化を止めます。Excel は `.xlsx` のみで、PDF・旧 `.xls` などはカタログ情報のみです。分析は 8 MiB・5万行まで、整形は 5 MiB・1万行までを基本とし、別途列数・セル数上限があります。
 
+Excel が空列まで記録した既定の列幅だけでは、整形の列数上限には達しません。CSV には印刷設定は含まれず、ふりがなや値の意味を保持できない付加情報がある場合は CSV 化を止めます。
+
 [Harunobu](https://www.digital.go.jp/resources/machine-readability-rule/harunobu) v0.3.0 の標準モード（外部 AI 無効）で、出力可能な表の前後を比較します。採点対象外・上限超過時は未採点扱いです。自治体標準オープンデータセットの対象に対しては、承認ファイルに別途 `odsProfile: { name, version, sourceUrl, columns }` を設定します。各 `columns` は `name`、`type`、`required` を持ち、出力結果の必須列・必須値・型を点検します。これらの採点は標準への完全適合証明ではありません。
 
 ## 読み取り API

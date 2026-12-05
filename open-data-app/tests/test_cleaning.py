@@ -6,6 +6,7 @@ import sys
 import zipfile
 from datetime import date, datetime, time
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 import pytest
 from openpyxl import Workbook
@@ -244,6 +245,89 @@ def test_xlsx_numeric_lexeme_is_not_rounded_through_a_python_float(tmp_path):
 
 
 @pytest.mark.parametrize(("feature", "code"), [
+    ("default_width", None),
+    ("unused_styled_columns", None),
+    ("display_style", "xlsx_unsupported_sheet"),
+    ("hidden_columns", "xlsx_hidden_cells"),
+    ("merged_cells", "xlsx_merged_cells"),
+    ("actual_far_cell", "input_limit"),
+    ("column_setting_outside_excel", "invalid_xlsx"),
+])
+def test_xlsx_full_width_column_settings_do_not_expand_data(tmp_path, feature, code):
+    wb = Workbook()
+    sheet = wb.active
+    sheet.append(["名称", "個数"])
+    sheet.append(["試用", 5])
+    start = "C" if feature == "unused_styled_columns" else "B"
+    sheet.column_dimensions.group(start, "XFD", outline_level=0, hidden=feature == "hidden_columns")
+    if feature in ("unused_styled_columns", "display_style"):
+        sheet.column_dimensions[start].number_format = '0"人"'
+    elif feature == "merged_cells":
+        sheet.merge_cells("A1:B1")
+    elif feature == "actual_far_cell":
+        sheet.cell(2, cleaning.MAX_COLUMNS + 1, 10)
+    elif feature == "column_setting_outside_excel":
+        sheet.column_dimensions["B"].max += 1
+    preview, output = _preview(_xlsx(tmp_path, wb))
+    if code:
+        assert not preview["canExport"] and output is None
+        assert _issues(preview)[code]["blocking"]
+    else:
+        assert preview["canExport"]
+        assert _rows(output) == [["名称", "個数"], ["試用", "5"]]
+
+
+@pytest.mark.parametrize(("variant", "code"), [
+    ("valid", None),
+    ("external", "xlsx_unsupported_part"),
+    ("non_print", "xlsx_unsupported_part"),
+    ("missing_binary", "invalid_xlsx"),
+    ("wrong_content_type", "invalid_xlsx"),
+])
+def test_xlsx_ignores_only_valid_internal_printer_settings(tmp_path, variant, code):
+    wb = Workbook()
+    wb.active.append(["名称", "個数"])
+    wb.active.append(["試用", 5])
+    asset = _xlsx(tmp_path, wb)
+    stream = io.BytesIO()
+    types_ns = "{http://schemas.openxmlformats.org/package/2006/content-types}"
+    with zipfile.ZipFile(asset["path"]) as original, zipfile.ZipFile(stream, "w") as updated:
+        for name in original.namelist():
+            contents = original.read(name)
+            if name == "xl/worksheets/sheet1.xml":
+                root = ET.fromstring(contents)
+                ET.SubElement(root, cleaning._MAIN_NS + "pageSetup", {cleaning._REL_ID: "rId1"})
+                contents = ET.tostring(root)
+            elif name == "[Content_Types].xml":
+                root = ET.fromstring(contents)
+                ET.SubElement(root, types_ns + "Default", {
+                    "Extension": "bin",
+                    "ContentType": "application/octet-stream" if variant == "wrong_content_type" else cleaning._PRINTER_TYPE,
+                })
+                contents = ET.tostring(root)
+            updated.writestr(name, contents)
+        link = {
+            "Id": "rId1",
+            "Type": cleaning._WORKSHEET_REL if variant == "non_print" else cleaning._PRINTER_REL,
+            "Target": "../printerSettings/printerSettings1.bin",
+        }
+        if variant == "external":
+            link.update(Target="https://example.jp/print.bin", TargetMode="External")
+        root = ET.Element(cleaning._PACKAGE_REL_NS + "Relationships")
+        ET.SubElement(root, cleaning._PACKAGE_REL_NS + "Relationship", link)
+        updated.writestr("xl/worksheets/_rels/sheet1.xml.rels", ET.tostring(root))
+        if variant != "missing_binary":
+            updated.writestr("xl/printerSettings/printerSettings1.bin", b"\x00\x01\x02")
+    preview, output = _preview(_asset(tmp_path, stream.getvalue(), kind="xlsx"))
+    if code:
+        assert output is None and _issues(preview)[code]["blocking"]
+    else:
+        assert preview["canExport"]
+        assert not _issues(preview)["xlsx_printer_settings"]["blocking"]
+        assert _rows(output) == [["名称", "個数"], ["試用", "5"]]
+
+
+@pytest.mark.parametrize(("feature", "code"), [
     ("merged", "xlsx_merged_cells"),
     ("formula", "xlsx_formula"),
     ("literal_formula", "csv_formula_like"),
@@ -362,6 +446,7 @@ def test_pinned_harunobu_scores_both_versions_with_cpu_rules(tmp_path, kind):
         wb = Workbook()
         for row in rows:
             wb.active.append(row)
+        wb.active.column_dimensions.group("C", "XFD", outline_level=0)
         asset = _xlsx(tmp_path, wb)
     else:
         asset = _asset(tmp_path, "\n".join(f"{label},{value}" for label, value in rows) + "\n")
