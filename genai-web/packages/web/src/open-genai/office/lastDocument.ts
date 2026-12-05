@@ -2,11 +2,11 @@ import type { OfficeAppId } from './kinds';
 
 const BINDING_KEY = 'office-last-binding';
 
-export type OfficeBinding = { appId: OfficeAppId; rowId: string; fileId: string };
+export type OfficeBinding = { appId: OfficeAppId; rowId: string; fileId: string; bound?: false };
 
 export type OfficeRestore =
   | { type: 'stay' }
-  | { type: 'ledger'; rowId: string; fileId: string }
+  | { type: 'ledger'; rowId: string; fileId: string; bound?: false }
   | { type: 'bytes' };
 
 const readBindings = (): OfficeBinding[] => {
@@ -38,10 +38,10 @@ const writeBindings = (bindings: OfficeBinding[]) => {
   }
 };
 
-/** 台帳へ保存した文書。アプリを開き直したときは、この行を再表示する。 */
-export const writeOfficeBinding = (appId: OfficeAppId, rowId: string, fileId: string) => {
+/** 台帳から開いた文書の参照。添付を開いたときは、保存で元の行を上書きしない。 */
+export const writeOfficeBinding = (appId: OfficeAppId, rowId: string, fileId: string, bound = true) => {
   const rest = readBindings().filter((item) => item.appId !== appId);
-  writeBindings([...rest, { appId, rowId, fileId }]);
+  writeBindings([...rest, { appId, rowId, fileId, ...(bound ? {} : { bound: false }) }]);
 };
 
 /** 書き出しや回答から開いた未保存の文書へ切り替えるとき、古い台帳の紐づけを外す。 */
@@ -52,17 +52,27 @@ export const clearOfficeBinding = (appId: OfficeAppId) => {
 export const readOfficeBinding = (appId: OfficeAppId): OfficeBinding | null =>
   readBindings().find((item) => item.appId === appId) ?? null;
 
+/** 同じ台帳行を参照していたアプリを無効にする。添付だけが消えた場合はそのファイルに限定する。 */
+export const clearOfficeBindingsForRow = (rowId: string, fileId?: string): OfficeAppId[] => {
+  const bindings = readBindings();
+  const matches = (item: OfficeBinding) => item.rowId === rowId && (!fileId || item.fileId === fileId);
+  const cleared = bindings.filter(matches).map((item) => item.appId);
+  if (cleared.length) writeBindings(bindings.filter((item) => !matches(item)));
+  return cleared;
+};
+
 /**
  * ナビから文書・表計算・スライドへ戻ったとき、どこを開くか。
  * クエリで開く指定があるときはそのまま。台帳の紐づけがあればその行。なければ直前のファイル。
  */
 export const officeRestorePlan = (
   params: { local?: string | null; row?: string | null; file?: string | null },
-  binding: { rowId: string; fileId: string } | null,
+  binding: Omit<OfficeBinding, 'appId'> | null,
 ): OfficeRestore => {
   if (params.local === '1' || params.row || params.file) return { type: 'stay' };
   if (binding?.rowId && binding?.fileId) {
-    return { type: 'ledger', rowId: binding.rowId, fileId: binding.fileId };
+    const { rowId, fileId, bound } = binding;
+    return { type: 'ledger', rowId, fileId, ...(bound === false ? { bound } : {}) };
   }
   return { type: 'bytes' };
 };

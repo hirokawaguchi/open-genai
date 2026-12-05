@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { PageTitle } from '@/components/PageTitle';
 import { useRegisteredAppMeta } from '@/features/exapp/hooks/useRegisteredAppMeta';
@@ -7,9 +7,9 @@ import { COMMON_EXAPPS_TEAM_ID } from '@/features/exapps/constants';
 import { ApiError, teamApi } from '@/lib/fetcher';
 import { ledgerError } from '../ledger/useLedger';
 import type { LedgerFile, LedgerRow } from '../ledger/types';
-import { readRememberedOfficeFile, stageOfficeFile } from './handoff';
+import { forgetRememberedOfficeFile, readRememberedOfficeFile, stageOfficeFile } from './handoff';
 import { OFFICE_APPS, officePathForFormat, type OfficeAppId } from './kinds';
-import { clearOfficeBinding, officeRestorePlan, readOfficeBinding, writeOfficeBinding } from './lastDocument';
+import { clearOfficeBinding, clearOfficeBindingsForRow, officeRestorePlan, readOfficeBinding, writeOfficeBinding } from './lastDocument';
 import { OfficeCopilot } from './OfficeCopilot';
 import { useOfficeConfig } from './useOffice';
 
@@ -46,6 +46,14 @@ const appOf = (id: OfficeAppId) => OFFICE_APPS.find((app) => app.id === id) ?? O
 
 const bodyFileId = (files: LedgerFile[] | undefined) =>
   (files || []).find((file) => file.role === 'body')?.file_id || '';
+
+const isMissingLedgerResource = (error: unknown) => {
+  if (!(error instanceof ApiError)) return false;
+  if (error.status === 404 || error.status === 410) return true;
+  const message = (error.data as { error?: string } | null)?.error;
+  return error.status === 400 &&
+    (message === '行が見つかりません' || message === 'ファイルが見つかりません' || message === '台帳が見つかりません');
+};
 
 const putOfficeFile = (name: string, bytes: ArrayBuffer, query: Record<string, string>) => {
   const params = new URLSearchParams({ name, ...query });
@@ -84,6 +92,7 @@ const OfficeEditor = ({ appId }: { appId: OfficeAppId }) => {
   const openedKey = useRef('');
   const restoreStarted = useRef(false);
   const bindingRef = useRef<Binding | null>(null);
+  const deletedRows = useRef(new Set<string>());
   const paramsRef = useRef(params);
   paramsRef.current = params;
   const { documentTitle } = useRegisteredAppMeta(COMMON_EXAPPS_TEAM_ID, app.id, app.label);
@@ -108,6 +117,28 @@ const OfficeEditor = ({ appId }: { appId: OfficeAppId }) => {
     return `/office-ui/?${query.toString()}`;
   }, [app.template, openLocal]);
 
+  const forgetLedgerFile = useCallback((rowId: string, fileId?: string) => {
+    if (!fileId) deletedRows.current.add(rowId);
+    for (const id of clearOfficeBindingsForRow(rowId, fileId)) {
+      // 保存前の端末用控えが残っていても、削除済みの行の代わりに復元しない。
+      void forgetRememberedOfficeFile(id).catch(() => undefined);
+    }
+    const current = paramsRef.current;
+    if (current.get('row') !== rowId || (fileId && current.get('file') !== fileId)) return;
+    bindingRef.current = null;
+    openedKey.current = ':';
+    setOpenLocal(false);
+    setStaged(true);
+    setStageError(null);
+    setDocumentRevision((revision) => revision + 1);
+    setNotice({ text: '削除済み、または見つからないファイルの代わりに、新規ファイルを開きました。' });
+    const next = new URLSearchParams(current);
+    for (const key of ['row', 'file', 'bound', 'local']) next.delete(key);
+    next.set('fresh', '1');
+    paramsRef.current = next;
+    setSearchParams(next, { replace: true });
+  }, [setSearchParams]);
+
   useEffect(() => {
     if (explicitOpen || restoreStarted.current) return;
     restoreStarted.current = true;
@@ -123,7 +154,8 @@ const OfficeEditor = ({ appId }: { appId: OfficeAppId }) => {
         next.set('local', '1');
         next.set('row', plan.rowId);
         next.set('file', plan.fileId);
-        next.set('bound', '1');
+        if (plan.bound === false) next.delete('bound');
+        else next.set('bound', '1');
         setOpenLocal(true);
         setSearchParams(next, { replace: true });
         setRestoreSettled(true);
@@ -156,25 +188,36 @@ const OfficeEditor = ({ appId }: { appId: OfficeAppId }) => {
     const key = `${boundRow}:${boundFile}`;
     if (openedKey.current === key) return;
     let cancelled = false;
+    const stillOpening = () => !cancelled && paramsRef.current.get('row') === boundRow &&
+      paramsRef.current.get('file') === boundFile;
     if (iframeRef.current) setDocumentRevision((revision) => revision + 1);
     setStaged(false);
     setStageError(null);
     void (async () => {
+      let readingFile = false;
       try {
         if (boundRow && boundFile) {
           const row = await teamApi.get<LedgerRow>(`ledger/rows/${boundRow}`);
+          if (!stillOpening()) return;
+          if (row.data.deleted_at) {
+            forgetLedgerFile(boundRow);
+            return;
+          }
+          deletedRows.current.delete(boundRow);
           const file = (row.data.files || []).find((item) => item.file_id === boundFile);
           if (!file) {
-            throw new Error('missing');
+            forgetLedgerFile(boundRow, boundFile);
+            return;
           }
+          readingFile = true;
           const blob = await teamApi.getBlob(`ledger/rows/${boundRow}/files/${boundFile}`);
           const bytes = new Uint8Array(await blob.blob.arrayBuffer());
-          if (cancelled) return;
-          await stageOfficeFile(file.name, bytes, app.id);
-          if (cancelled) return;
+          if (!stillOpening()) return;
+          await stageOfficeFile(file.name, bytes);
+          if (!stillOpening()) return;
           setOpenLocal(true);
           bindingRef.current = keepBinding ? { rowId: boundRow, fileId: boundFile } : null;
-          if (keepBinding) writeOfficeBinding(app.id, boundRow, boundFile);
+          writeOfficeBinding(app.id, boundRow, boundFile, keepBinding);
         } else if (!cancelled) {
           bindingRef.current = null;
         }
@@ -183,18 +226,23 @@ const OfficeEditor = ({ appId }: { appId: OfficeAppId }) => {
           setStaged(true);
         }
       } catch (e) {
-        if (!cancelled) setStageError(ledgerError(e, 'ファイルを開けませんでした'));
+        if (cancelled || (boundRow && boundFile && !stillOpening())) return;
+        if (boundRow && boundFile && isMissingLedgerResource(e)) {
+          forgetLedgerFile(boundRow, readingFile ? boundFile : undefined);
+          return;
+        }
+        setStageError(ledgerError(e, 'ファイルを開けませんでした'));
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [app.id, boundFile, boundRow, enabled, isLoading, keepBinding, restoreSettled]);
+  }, [app.id, boundFile, boundRow, enabled, forgetLedgerFile, isLoading, keepBinding, restoreSettled]);
 
   useEffect(() => {
     const remember = (row: OfficeSaveRow) => {
       const fileId = bodyFileId(row.files);
-      if (!row.id || !fileId) return;
+      if (!row.id || !fileId || deletedRows.current.has(row.id)) return;
       writeOfficeBinding(app.id, row.id, fileId);
       // 保存の完了前に別アプリへ移ったら、その URL は書き換えない。
       if (!iframeRef.current) return;
@@ -353,7 +401,7 @@ const OfficeEditor = ({ appId }: { appId: OfficeAppId }) => {
               </p>
             </div>
           )}
-          <OfficeCopilot appId={app.id} iframeRef={iframeRef} documentRevision={documentRevision} />
+          <OfficeCopilot appId={app.id} iframeRef={iframeRef} documentRevision={documentRevision} onRowDeleted={forgetLedgerFile} />
           {notice ? (
             <div className='pointer-events-none absolute inset-x-0 bottom-12 z-10 flex justify-center px-4'>
               <div

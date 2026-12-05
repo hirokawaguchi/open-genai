@@ -109,7 +109,7 @@ const DeleteIcon = () => (
   </svg>
 );
 
-export const LedgerPane = ({ appId }: { appId: OfficeAppId }) => {
+export const LedgerPane = ({ appId, onRowDeleted }: { appId: OfficeAppId; onRowDeleted?: (rowId: string) => void }) => {
   const [params, setSearchParams] = useSearchParams();
   const { mutate } = useSWRConfig();
   const { config, isLoading, unavailable } = useLedgerConfig();
@@ -129,6 +129,7 @@ export const LedgerPane = ({ appId }: { appId: OfficeAppId }) => {
     .slice(0, 30);
   const openRow = (rowId: string, fileId: string) => {
     const next = new URLSearchParams(params);
+    next.delete('fresh');
     next.set('local', '1');
     next.set('row', rowId);
     next.set('file', fileId);
@@ -139,15 +140,20 @@ export const LedgerPane = ({ appId }: { appId: OfficeAppId }) => {
     if (!pending || !ledger || removing) return;
     setRemoving(true);
     setNote('');
+    const rowId = pending.id;
     try {
-      await teamApi.post(`ledger/rows/${pending.id}/delete`);
-      await mutate(`ledger/ledgers/${ledger.id}/rows?${ROWS_QUERY}`);
-      setPending(null);
+      await teamApi.post(`ledger/rows/${rowId}/delete`);
     } catch (error) {
       setNote(ledgerError(error, '削除できませんでした。'));
+      return;
     } finally {
       setRemoving(false);
     }
+    onRowDeleted?.(rowId);
+    setPending(null);
+    void mutate(`ledger/ledgers/${ledger.id}/rows?${ROWS_QUERY}`, (data?: { rows: LedgerRow[] }) =>
+      data && { ...data, rows: data.rows.filter((row) => row.id !== rowId) },
+    ).catch(() => undefined);
   };
 
   if (isLoading || (ready && (ledgersLoading || rowsLoading))) {
