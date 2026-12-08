@@ -1,0 +1,4 @@
+公開ID,データ公開ID,ファイル名,形式,掲載URL,更新日
+sample-population-csv,sample-population,地区別・月別の人口と世帯数,ＣＳＶ,https://example.jp/open-data/population.csv,2025-04-02T09:00:00+09:00
+sample-population-notes,sample-population,人口集計の説明資料,PDF,https://example.jp/open-data/population-notes.pdf,
+sample-facilities-csv,sample-facilities,公共施設一覧,text/csv,https://example.jp/open-data/facilities.csv,

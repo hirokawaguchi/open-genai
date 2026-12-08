@@ -246,6 +246,7 @@ OFFICIAL_CATALOG_EXAPP_IDS = (
     "lms",
     "worldmonitor",
     "budget",
+    "open-data",
 )
 DEFAULT_RECOMMENDED_EXAPP_IDS = OFFICIAL_CATALOG_EXAPP_IDS
 # 本体に同梱。外部マイクロサービスや画像生成サーバの起動は見ない。
@@ -268,6 +269,7 @@ RECOMMENDED_BACKFILL_IDS = (
     "office-word",
     "office-excel",
     "office-powerpoint",
+    "open-data",
 )
 RECOMMENDED_BACKFILL_KEY = "recommendedExAppIdsBackfill"
 
