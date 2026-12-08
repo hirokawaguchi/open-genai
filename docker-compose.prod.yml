@@ -73,6 +73,11 @@ services:
       - DEFAULT_MODEL=${DEFAULT_MODEL:-qwen2.5:7b}
       # チャットタイトル生成方式（heuristic=LLM不使用が既定 / llm）
       - TITLE_MODE=${TITLE_MODE:-heuristic}
+      # チャットの出力上限と、長い会話・貼り付けの要約。高いモデルだけに効く。
+      - CHAT_MAX_OUTPUT_TOKENS=${CHAT_MAX_OUTPUT_TOKENS:-4096}
+      - CHAT_HISTORY_COMPACT_CHARS=${CHAT_HISTORY_COMPACT_CHARS:-12000}
+      - CHAT_LARGE_PASTE_CHARS=${CHAT_LARGE_PASTE_CHARS:-30000}
+      - CHAT_PREMIUM_PROVIDERS=${CHAT_PREMIUM_PROVIDERS:-openai,anthropic,azure}
       # 複数 OpenAI 互換プロバイダ併用（JSON）。未設定なら OPENAI_* 単一。
       - LLM_PROVIDERS=${LLM_PROVIDERS:-}
       - LLM_FALLBACKS=${LLM_FALLBACKS:-}

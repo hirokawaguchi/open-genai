@@ -21,6 +21,54 @@ def _texts(messages: list[dict]) -> str:
     return "\n".join(hc._message_text(message) for message in messages)
 
 
+def test_default_threshold_compacts_a_medium_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hc.clear_summary_cache()
+    monkeypatch.delenv("CHAT_HISTORY_COMPACT_CHARS", raising=False)
+    seen: dict[str, bool] = {}
+
+    async def complete(messages):
+        seen["called"] = True
+        return "要約"
+
+    messages = [
+        {"role": "system", "content": "s"},
+        _user("あ" * 4000),
+        _assistant("い" * 4000),
+        _user("う" * 4000),
+        _assistant("え" * 2000),
+        _user("最新の依頼"),
+    ]
+    out = asyncio.run(hc.compact_history(messages, complete))
+    assert seen.get("called") is True
+    assert out[-1]["content"] == "最新の依頼"
+    assert any("要約" in hc._message_text(message) for message in out)
+
+
+def test_large_paste_keeps_edges(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CHAT_LARGE_PASTE_CHARS", "80")
+
+    async def complete(messages):
+        return "中間要約"
+
+    text = "HEAD-" + ("中" * 200) + "-TAIL"
+    out = asyncio.run(hc.condense_large_paste(text, complete))
+    assert out is not None
+    assert out.startswith(text[:20])
+    assert out.endswith(text[-20:])
+    assert "中間要約" in out
+    assert len(out) < len(text)
+
+
+def test_short_paste_is_left_alone() -> None:
+    async def complete(messages):
+        raise AssertionError("short paste must not be summarized")
+
+    out = asyncio.run(hc.condense_large_paste("短い依頼", complete))
+    assert out is None
+
+
 def test_short_history_is_unchanged() -> None:
     hc.clear_summary_cache()
 

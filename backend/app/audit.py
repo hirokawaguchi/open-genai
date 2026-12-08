@@ -72,9 +72,10 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _connect(db_path: str = AUDIT_DB_PATH) -> sqlite3.Connection:
-    os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
-    conn = sqlite3.connect(db_path)
+def _connect(db_path: str | None = None) -> sqlite3.Connection:
+    path = AUDIT_DB_PATH if db_path is None else db_path
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -102,6 +103,9 @@ def init_db() -> None:
                 model        TEXT,
                 inputChars   INTEGER,
                 outputChars  INTEGER,
+                promptTokens INTEGER,
+                completionTokens INTEGER,
+                totalTokens  INTEGER,
                 inputText    TEXT,
                 outputText   TEXT,
                 status       INTEGER,
@@ -115,6 +119,7 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_logs(ts);
             """
         )
+        _ensure_usage_columns(conn)
 
 
 # ---------------------------------------------------------------------------
@@ -150,10 +155,19 @@ def _writer_loop() -> None:
         conn.close()
 
 
+def _ensure_usage_columns(conn: sqlite3.Connection) -> None:
+    """既存の監査 DB に、プロバイダが返したトークン数の列を足す。"""
+    have = {row[1] for row in conn.execute("PRAGMA table_info(audit_logs)")}
+    for name in ("promptTokens", "completionTokens", "totalTokens"):
+        if name not in have:
+            conn.execute(f"ALTER TABLE audit_logs ADD COLUMN {name} INTEGER")
+
+
 _COLUMNS = (
     "id", "ts", "tsIso", "userId", "userEmail", "userName", "groups", "action",
     "method", "path", "usecase", "chatId", "teamId", "exAppId", "model",
-    "inputChars", "outputChars", "inputText", "outputText", "status",
+    "inputChars", "outputChars", "promptTokens", "completionTokens", "totalTokens",
+    "inputText", "outputText", "status",
     "latencyMs", "ip", "userAgent", "sessionId",
 )
 
@@ -242,6 +256,9 @@ def record(
     model: str | None = None,
     input_text: str = "",
     output_text: str = "",
+    prompt_tokens: int | None = None,
+    completion_tokens: int | None = None,
+    total_tokens: int | None = None,
     status: int | None = None,
     latency_ms: int | None = None,
     session_id: str | None = None,
@@ -293,6 +310,9 @@ def record(
         "model": model,
         "inputChars": len(input_text) if input_text else 0,
         "outputChars": len(output_text) if output_text else 0,
+        "promptTokens": prompt_tokens,
+        "completionTokens": completion_tokens,
+        "totalTokens": total_tokens,
         "inputText": _clip(input_text) if input_text else None,
         "outputText": _clip(output_text) if output_text else None,
         "status": status,
@@ -331,6 +351,33 @@ def record_access(request: Any, status: int, latency_ms: int) -> None:
 # ---------------------------------------------------------------------------
 # ストリーム応答のラップ（入力＋集約した出力を1件記録）
 # ---------------------------------------------------------------------------
+def _usage_from_ndjson(buf: str) -> dict[str, int] | None:
+    """ストリーム末尾の usage を拾う。プロバイダが返した最後の値を使う。"""
+    found: dict[str, int] | None = None
+    for line in buf.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        usage = obj.get("usage")
+        if not isinstance(usage, dict):
+            continue
+        prompt = usage.get("promptTokens")
+        completion = usage.get("completionTokens")
+        total = usage.get("totalTokens")
+        if prompt is None and completion is None and total is None:
+            continue
+        found = {
+            "promptTokens": int(prompt or 0),
+            "completionTokens": int(completion or 0),
+            "totalTokens": int(total or 0),
+        }
+    return found
+
+
 def _extract_text_from_ndjson(buf: str) -> str:
     parts: list[str] = []
     for line in buf.splitlines():
@@ -366,7 +413,9 @@ async def wrap_stream(
             yield chunk
     finally:
         try:
-            output_text = _extract_text_from_ndjson("".join(chunks))
+            joined = "".join(chunks)
+            output_text = _extract_text_from_ndjson(joined)
+            usage = _usage_from_ndjson(joined)
             record(
                 request,
                 action=action,
@@ -374,6 +423,9 @@ async def wrap_stream(
                 model=model,
                 input_text=input_text,
                 output_text=output_text,
+                prompt_tokens=None if usage is None else usage["promptTokens"],
+                completion_tokens=None if usage is None else usage["completionTokens"],
+                total_tokens=None if usage is None else usage["totalTokens"],
                 status=status,
                 latency_ms=int((time.time() - started) * 1000),
             )

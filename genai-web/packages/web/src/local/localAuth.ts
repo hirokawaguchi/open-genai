@@ -195,6 +195,12 @@ export const signOut = (): void => {
   // SLO(Keycloak セッション終了) のため、破棄前のトークンを backend に渡す
   const token = getToken();
   clearToken();
+  // 直前のチャット ID はタブに残る。残ったままだと、サインアウト後も同じ会話へ戻される。
+  try {
+    sessionStorage.removeItem('chat-last-id');
+  } catch {
+    /* 保存域が使えなくてもサインアウトは進める */
+  }
   const query = token ? `?token=${encodeURIComponent(token)}` : '';
   window.location.href = `${API_ENDPOINT}/auth/logout${query}`;
 };
