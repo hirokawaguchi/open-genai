@@ -23,7 +23,7 @@ from shared.docextract import extract_doc_text_full
 from shared.llm_fallback import Endpoint, iter_chat_lines, post_chat
 
 from .doc_mapreduce import CHAT_DOC_INLINE_CHARS, condense_document
-from .history_compact import compact_history
+from .history_compact import compact_history, condense_large_paste
 
 OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://host.docker.internal:11434")
 # OpenAI 互換のベース URL（未指定/空なら Ollama の /v1 を使う）
@@ -182,6 +182,99 @@ def _endpoint(provider: Provider) -> Endpoint:
         params=dict(provider.query),
         extra_body=dict(provider.extra_body),
     )
+
+
+def _int_env(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def _name_set(name: str, default: str) -> set[str]:
+    raw = os.environ.get(name)
+    if raw is None:
+        raw = default
+    return {item.strip() for item in raw.split(",") if item.strip()}
+
+
+def _chat_max_output_tokens() -> int:
+    """チャット1回の出力上限。0 以下で、プロバイダの指定をそのまま使う。"""
+    return _int_env("CHAT_MAX_OUTPUT_TOKENS", 4096)
+
+
+def _charges_token_premium(model_id: str) -> bool:
+    """入力単価の高いモデルか。長い貼り付けはここへ全文を載せない。"""
+    # Ollama Cloud は gemma4:cloud と gpt-oss:120b-cloud の両方がある。
+    if model_id.endswith(":cloud") or model_id.endswith("-cloud"):
+        return True
+    if model_id in _name_set("CHAT_PREMIUM_MODELS", ""):
+        return True
+    provider = _provider_for(model_id)
+    return provider.name in _name_set(
+        "CHAT_PREMIUM_PROVIDERS", "openai,anthropic,azure"
+    )
+
+
+def _endpoint_for_chat(provider: Provider, model_id: str) -> Endpoint:
+    """高いモデルのチャット出力上限。プロバイダ側の大きな max_tokens よりこちらを優先する。"""
+    extra = dict(provider.extra_body)
+    cap = _chat_max_output_tokens()
+    if cap > 0 and _charges_token_premium(model_id):
+        current = extra.get("max_tokens")
+        try:
+            current_int = int(current) if current is not None else None
+        except (TypeError, ValueError):
+            current_int = None
+        if current_int is None or current_int > cap:
+            extra["max_tokens"] = cap
+    return Endpoint(
+        base_url=provider.base_url,
+        headers=provider.headers(),
+        params=dict(provider.query),
+        extra_body=extra,
+    )
+
+
+def _usage_dict(chunk: dict[str, Any]) -> dict[str, int] | None:
+    usage = chunk.get("usage")
+    if not isinstance(usage, dict):
+        return None
+
+    def num(*keys: str) -> int | None:
+        for key in keys:
+            if usage.get(key) is None:
+                continue
+            try:
+                return int(usage[key])
+            except (TypeError, ValueError):
+                return None
+        return None
+
+    prompt = num("prompt_tokens", "input_tokens")
+    completion = num("completion_tokens", "output_tokens")
+    total = num("total_tokens")
+    if prompt is None and completion is None and total is None:
+        return None
+    if total is None and prompt is not None and completion is not None:
+        total = prompt + completion
+    return {
+        "promptTokens": prompt or 0,
+        "completionTokens": completion or 0,
+        "totalTokens": total or 0,
+    }
+
+
+def _with_stream_usage(payload: dict[str, Any], provider: Provider) -> dict[str, Any]:
+    """OpenAI 互換のストリームは、指定しないと usage が返らない。"""
+    if provider.name not in {"openai", "azure"}:
+        return payload
+    merged = dict(payload)
+    merged["stream_options"] = {"include_usage": True}
+    return merged
 
 
 # 画像生成アシスタントは JSON のみを期待する。Qwen が会話文を返すと UI が落ちる。
@@ -439,7 +532,37 @@ async def _prepare_openai_messages(
         if n not in deduped:
             deduped.append(n)
     result = await compact_history(result, _summarize_history)
+    result, paste_notes = await _condense_premium_pastes(result, model_id)
+    for note in paste_notes:
+        if note not in deduped:
+            deduped.append(note)
     return result, deduped
+
+
+async def _condense_premium_pastes(
+    messages: list[dict[str, Any]], model_id: str
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """高いモデルへ渡す直前に、長い貼り付けの中間を安いモデルで要約する。"""
+    if not _charges_token_premium(model_id):
+        return messages, []
+    notes: list[str] = []
+    out: list[dict[str, Any]] = []
+    changed = False
+    for message in messages:
+        content = message.get("content")
+        if message.get("role") != "user" or not isinstance(content, str):
+            out.append(message)
+            continue
+        replaced = await condense_large_paste(content, _summarize_history)
+        if replaced is None or replaced == content:
+            out.append(message)
+            continue
+        changed = True
+        out.append({**message, "content": replaced})
+    if changed:
+        print(f"[llm] large paste condensed model={model_id}")
+        notes.append("貼り付けが長いため、中間を要約してから回答します")
+    return out, notes
 
 
 def _notes_prefix(notes: list[str]) -> str:
@@ -466,7 +589,9 @@ async def chat_once(
     payload = _chat_payload(
         provider, model_id, openai_messages, stream=False, extra=extra
     )
-    res = await post_chat(_endpoint(provider), payload, REQUEST_TIMEOUT)
+    res = await post_chat(
+        _endpoint_for_chat(provider, model_id), payload, REQUEST_TIMEOUT
+    )
     data = res.json()
     choices = data.get("choices") or [{}]
     message = choices[0].get("message") or {}
@@ -570,13 +695,17 @@ async def chat_stream(
         if _is_image_prompt_task(messages, request_id)
         else None
     )
-    payload = _chat_payload(
-        provider, model_id, openai_messages, stream=True, extra=extra
+    payload = _with_stream_usage(
+        _chat_payload(provider, model_id, openai_messages, stream=True, extra=extra),
+        provider,
     )
     try:
         finish_reason = "stop"
         repetition = _RepetitionGuard()
-        async for line in iter_chat_lines(_endpoint(provider), payload, REQUEST_TIMEOUT):
+        usage: dict[str, int] | None = None
+        async for line in iter_chat_lines(
+            _endpoint_for_chat(provider, model_id), payload, REQUEST_TIMEOUT
+        ):
             line = line.strip()
             if not line or not line.startswith("data:"):
                 continue
@@ -587,25 +716,28 @@ async def chat_stream(
                 chunk = json.loads(payload_str)
             except json.JSONDecodeError:
                 continue
+            found = _usage_dict(chunk)
+            if found:
+                usage = found
             choice = (chunk.get("choices") or [{}])[0]
             delta = choice.get("delta") or {}
             text = _assistant_visible_text(delta)
             if text and repetition.push(text):
                 print(f"[llm] repetition stop model={model_id}")
-                yield json.dumps(
-                    {"text": _REPETITION_STOP_NOTE, "stopReason": "stop"},
-                    ensure_ascii=False,
-                ) + "\n"
+                stop = {"text": _REPETITION_STOP_NOTE, "stopReason": "stop"}
+                if usage:
+                    stop["usage"] = usage
+                yield json.dumps(stop, ensure_ascii=False) + "\n"
                 return
             if text:
                 yield json.dumps({"text": text}, ensure_ascii=False) + "\n"
             if choice.get("finish_reason"):
                 finish_reason = choice["finish_reason"]
 
-        yield json.dumps(
-            {"text": "", "stopReason": finish_reason or "stop"},
-            ensure_ascii=False,
-        ) + "\n"
+        done: dict[str, Any] = {"text": "", "stopReason": finish_reason or "stop"}
+        if usage:
+            done["usage"] = usage
+        yield json.dumps(done, ensure_ascii=False) + "\n"
     except httpx.HTTPStatusError as e:
         body = (e.response.text or "")[:500]
         yield json.dumps(

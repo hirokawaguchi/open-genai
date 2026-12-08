@@ -29,7 +29,7 @@ export const useSetDefaultValues = (systemContextList: SystemContext[]) => {
     usecase,
     chatId,
   );
-  const { availableModelIds: availableModels } = useSelectedModel();
+  const { availableModelIds: availableModels, setSelectedModelId } = useSelectedModel();
   const modelId = getModelId();
 
   // state は初回のナビゲーション時のみ有効。
@@ -54,7 +54,16 @@ export const useSetDefaultValues = (systemContextList: SystemContext[]) => {
 
     if (search === '' && !state) {
       setContent('');
-      if (defaultModelId) {
+      // 新しい会話は一覧の先頭（安い既定）から始める。続きの会話は、その会話のモデルを残す。
+      if (!chatId) {
+        const cheap = availableModels[0];
+        if (cheap) {
+          setSelectedModelId(cheap);
+          setModelId(cheap);
+        } else if (defaultModelId) {
+          setModelId(defaultModelId);
+        }
+      } else if (defaultModelId) {
         setModelId(defaultModelId);
       }
       setShouldAutoSubmit(false);
@@ -85,11 +94,22 @@ export const useSetDefaultValues = (systemContextList: SystemContext[]) => {
     }
 
     setContent(content);
-    const nextModelId = availableModels.includes(params.modelId ?? '')
+    const explicitModelId = availableModels.includes(params.modelId ?? '')
       ? params.modelId!
-      : defaultModelId;
-    if (nextModelId) {
-      setModelId(nextModelId);
+      : undefined;
+    if (explicitModelId) {
+      setSelectedModelId(explicitModelId);
+      setModelId(explicitModelId);
+    } else if (!chatId) {
+      const cheap = availableModels[0];
+      if (cheap) {
+        setSelectedModelId(cheap);
+        setModelId(cheap);
+      } else if (defaultModelId) {
+        setModelId(defaultModelId);
+      }
+    } else if (defaultModelId) {
+      setModelId(defaultModelId);
     }
     const shouldSubmit = autoSubmit && !!content.trim();
     setShouldAutoSubmit(shouldSubmit);

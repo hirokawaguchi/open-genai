@@ -62,6 +62,21 @@ export const availableTextModelIds = (): string[] => {
   return catalog.filter((modelId) => allowedModelFilter?.has(modelId));
 };
 
+export const modelIdFromMessages = (
+  messages: { llmType?: string }[] | undefined,
+): string | undefined => {
+  if (!messages) {
+    return undefined;
+  }
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const modelId = messages[index]?.llmType;
+    if (modelId) {
+      return modelId;
+    }
+  }
+  return undefined;
+};
+
 export const findModelByModelId = (modelId: string) => {
   const model = textModels.find((m) => m.modelId === modelId);
   if (!model) {

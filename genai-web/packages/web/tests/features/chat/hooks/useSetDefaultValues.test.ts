@@ -13,6 +13,15 @@ const mockClear = vi.fn();
 const mockGetCurrentSystemContext = vi.fn().mockReturnValue('default-system-context');
 const mockUpdateSystemContext = vi.fn();
 const mockGetModelId = vi.fn().mockReturnValue('model-1');
+const mockSetSelectedModelId = vi.fn();
+
+vi.mock('@/hooks/useSelectedModel', () => ({
+  useSelectedModel: () => ({
+    selectedModelId: 'gpt-4.1',
+    availableModelIds: ['cheap-model', 'gpt-4.1'],
+    setSelectedModelId: mockSetSelectedModelId,
+  }),
+}));
 
 vi.mock('react-router', () => ({
   useLocation: vi.fn(),
@@ -85,7 +94,8 @@ describe('useSetDefaultValues', () => {
 
       renderHook(() => useSetDefaultValues([]));
 
-      expect(mockSetModelId).toHaveBeenCalled();
+      expect(mockSetModelId).toHaveBeenCalledWith('cheap-model');
+      expect(mockSetSelectedModelId).toHaveBeenCalledWith('cheap-model');
     });
   });
 

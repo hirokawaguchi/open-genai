@@ -6,12 +6,13 @@
 続きのターンでは、前回の要約に新しくあふれた分だけを足す。
 
 環境変数（未設定時は括弧内）:
-- CHAT_HISTORY_COMPACT_CHARS (30000。0 以下で無効)
+- CHAT_HISTORY_COMPACT_CHARS (12000。0 以下で無効)
 - CHAT_HISTORY_RECENT_CHARS (8000)
 - CHAT_HISTORY_SUMMARY_CHARS (1500)
 - CHAT_HISTORY_SUMMARY_CHUNK (12000)
 - CHAT_HISTORY_SUMMARY_CALLS (4)
 - CHAT_HISTORY_SUMMARY_MODEL (未設定なら DEFAULT_MODEL)
+- CHAT_LARGE_PASTE_CHARS (30000。0 以下で貼り付けの要約を無効)
 """
 
 from __future__ import annotations
@@ -21,8 +22,10 @@ import os
 from collections import OrderedDict
 from typing import Any, Awaitable, Callable
 
-# これを超えた会話だけ畳む。監査上、入力の大半は 3 万字を超える少数のスレッドだった。
-_DEFAULT_COMPACT_CHARS = 30_000
+# これを超えた会話は、高いモデルへ全文を再送しないよう前半を畳む。
+_DEFAULT_COMPACT_CHARS = 12_000
+# これを超える貼り付けは、先頭と末尾を残して中間を要約する。
+_DEFAULT_PASTE_CHARS = 30_000
 # 原文で残す、最新発話より前の直近分。
 _DEFAULT_RECENT_CHARS = 8_000
 # 要約本文の上限。選択中のモデルへ載る量をここで止める。
@@ -312,6 +315,36 @@ def _split(
     if not older:
         return None
     return systems, older, recent_prior, latest
+
+
+async def condense_large_paste(text: str, complete: SummaryFn) -> str | None:
+    """長い貼り付けの中間を要約した本文を返す。対象外なら None。
+
+    先頭と末尾は利用者の依頼が残りやすいので原文のまま残す。
+    要約できないときも、高いモデルへ全文は返さない。
+    """
+    limit = _int_env("CHAT_LARGE_PASTE_CHARS", _DEFAULT_PASTE_CHARS)
+    if limit <= 0 or len(text) <= limit:
+        return None
+    edge = min(2_000, max(50, limit // 10))
+    if len(text) <= edge * 2:
+        return text[:limit]
+    head = text[:edge]
+    tail = text[-edge:]
+    middle = text[edge:-edge]
+    chunk = _int_env("CHAT_HISTORY_SUMMARY_CHUNK", _DEFAULT_CHUNK_CHARS)
+    if chunk < 500:
+        chunk = _DEFAULT_CHUNK_CHARS
+    pieces = [middle[i : i + chunk] for i in range(0, len(middle), chunk)] or [middle]
+    summary, _calls = await _fold("", pieces, complete)
+    if not summary:
+        summary = "中間は長いため省略しました。"
+    return (
+        f"{head}\n\n"
+        "（貼り付けの中間は長いため、要約に置き換えました）\n"
+        f"{summary}\n\n"
+        f"{tail}"
+    )
 
 
 async def compact_history(

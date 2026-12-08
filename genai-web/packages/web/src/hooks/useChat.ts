@@ -12,7 +12,7 @@ import {
   UploadedFileType,
 } from 'genai-web';
 import { produce } from 'immer';
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { SWRInfiniteKeyedMutator } from 'swr/infinite';
 import { createWithEqualityFn as create } from 'zustand/traditional';
 import { createChat, createMessages, predictStream, predictTitle } from '@/lib/chatApi';
@@ -20,7 +20,15 @@ import { isApiError } from '@/lib/fetcher';
 import { decomposeId } from '@/utils/decomposeId';
 import { newId } from '@/utils/uuid';
 import { getS3Uri } from '@/lib/fileApi';
-import { findModelByModelId, MODELS, resolveSelectedModel, resolveSelectedModelId } from '@/models';
+import {
+  availableTextModelIds,
+  findModelByModelId,
+  modelIdFromMessages,
+  MODELS,
+  resolveSelectedModel,
+  resolveSelectedModelId,
+} from '@/models';
+import { useSelectedModel } from './useSelectedModel';
 import { getPrompter } from '../prompts';
 import { useChatApi } from './useChatApi';
 import { useChatList } from './useChatList';
@@ -651,7 +659,8 @@ const useChatStore = create<{
     },
     restore: (id: string, messages: RecordedMessage[], chat: Chat) => {
       for (const [key, value] of Object.entries(get().chats)) {
-        if (value.chat?.chatId === chat.chatId) {
+        // 今から入れ直す枠は消さない。消すと復元のたびに状態が変わり、再描画が続く。
+        if (key !== id && value.chat?.chatId === chat.chatId) {
           initChatWithSystemContext(key);
         }
       }
@@ -806,6 +815,12 @@ export const useChat = (id: string, chatId?: string) => {
   const { data: messagesData, isLoading: isLoadingMessage } = useChatApi().listMessages(chatId);
   const { data: chatData, isLoading: isLoadingChat } = useChatApi().findChatById(chatId);
   const { mutate: mutateChatList } = useChatList();
+  const { setSelectedModelId } = useSelectedModel();
+  // モデル変更は描画のたびに新しい関数になる。依存配列に入れると、
+  // 履歴の復元が再描画を呼び、その再描画がまた復元を呼んで画面全体が落ちる。
+  const setSelectedModelIdRef = useRef(setSelectedModelId);
+  setSelectedModelIdRef.current = setSelectedModelId;
+  const restoredModelChatRef = useRef<string | undefined>(undefined);
 
   useEffect(() => {
     // 新規チャットの場合
@@ -818,6 +833,13 @@ export const useChat = (id: string, chatId?: string) => {
     // 登録済みのチャットの場合
     if (!isLoadingMessage && messagesData && !isLoadingChat && chatData) {
       restore(id, messagesData.messages, chatData.chat);
+      if (chatId && restoredModelChatRef.current !== chatId) {
+        restoredModelChatRef.current = chatId;
+        const previous = modelIdFromMessages(messagesData.messages);
+        if (previous && availableTextModelIds().includes(previous)) {
+          setSelectedModelIdRef.current(previous);
+        }
+      }
     }
   }, [isLoadingMessage, isLoadingChat, id, chatId, messagesData, chatData, restore]);
 
