@@ -479,6 +479,12 @@ def test_office_list_mine_keeps_other_people_out(db: str) -> None:
     assert err is None and page is not None
     names = [item["name"] for row in page["rows"] for item in row["files"] if item.get("role") == "body"]
     assert names == ["自分.docx"]
+    listed, err = store.list_rows(actor(user_id="user-1"), mine["ledger_id"])
+    assert err is None and listed is not None
+    listed_names = [item["name"] for row in listed["rows"] for item in row["files"] if item.get("role") == "body"]
+    assert listed_names == ["自分.docx"]
+    hidden, err = store.get_row(actor(user_id="user-1"), other["id"])
+    assert hidden is None and err and "見つかりません" in err
 
 
 def test_office_preview_shows_excel_cells() -> None:
@@ -553,7 +559,7 @@ def test_office_save_replaces_the_body_and_keeps_the_previous(db: str, monkeypat
     assert path.read_bytes() == b"one"
 
     clash, err = store.save_office_file(
-        actor(user_id="user-2", teams=["other"]),
+        actor(),
         filename="第三.docx",
         data=b"three",
         row_id=again["id"],
@@ -566,7 +572,7 @@ def test_office_save_replaces_the_body_and_keeps_the_previous(db: str, monkeypat
     assert _body(stayed)["file_id"] == current["file_id"]
 
     forced, err = store.save_office_file(
-        actor(user_id="user-2", teams=["other"]),
+        actor(),
         filename="第三.docx",
         data=b"three",
         row_id=again["id"],
@@ -589,16 +595,25 @@ def test_office_save_replaces_the_body_and_keeps_the_previous(db: str, monkeypat
         file_id=_body(forced)["file_id"],
         force=True,
     )
-    assert denied is None and err and "確定" in err
+    assert denied is None and err and "見つかりません" in err
     reverted, err = store.upsert_row(
         editor, forced["ledger_id"], {"business_key": forced["business_key"], "status": "下書き"}
     )
-    assert reverted is None and err and "確定" in err
+    assert reverted is None and err and "見つかりません" in err
+    opened, err = store.upsert_row(
+        actor(), forced["ledger_id"], {"business_key": forced["business_key"], "status": "下書き"}
+    )
+    assert err is None and opened is not None and opened["status"] == "下書き"
+    locked_again, err = store.upsert_row(
+        actor(), forced["ledger_id"], {"business_key": forced["business_key"], "status": "確定"}
+    )
+    assert err is None and locked_again is not None
 
     copied, err = store.save_office_file(editor, filename="別名.docx", data=b"copy")
     assert err is None and copied is not None
     assert copied["id"] != forced["id"]
     assert copied["status"] == "下書き"
+    assert copied["assignee"] == "user-2"
 
     owner, err = store.save_office_file(
         actor(),
@@ -679,18 +694,18 @@ def test_office_keeps_an_assignee_edited_on_the_ledger(db: str) -> None:
     edited, err = store.upsert_row(
         actor(),
         saved["ledger_id"],
-        {"business_key": saved["business_key"], "assignee": "別の人", "fields": saved["fields"]},
+        {"business_key": saved["business_key"], "assignee": "user-2", "fields": saved["fields"]},
     )
     assert err is None and edited is not None
     again, err = store.save_office_file(
-        actor(),
+        actor(user_id="user-2", teams=["other"]),
         filename="回答.docx",
         data=b"v2",
         row_id=saved["id"],
         file_id=_body(saved)["file_id"],
     )
     assert err is None and again is not None
-    assert again["assignee"] == "別の人"
+    assert again["assignee"] == "user-2"
 
 
 def test_office_restore_makes_the_former_body_current(db: str) -> None:
@@ -716,7 +731,10 @@ def test_office_restore_makes_the_former_body_current(db: str) -> None:
     denied, err = store.restore_office_body(
         actor(user_id="user-2", teams=["other"]), restored["id"], _body(again)["file_id"]
     )
-    assert denied is None and err and "確定" in err
+    assert denied is None and err and "見つかりません" in err
+    brought, err = store.restore_office_body(actor(), restored["id"], _body(again)["file_id"])
+    assert err is None and brought is not None
+    assert _body(brought)["file_id"] == _body(again)["file_id"]
 
 
 def test_office_viewer_cannot_save(db: str) -> None:
@@ -739,3 +757,73 @@ def test_office_viewer_cannot_save(db: str) -> None:
         actor(teams=["team-b"], user_id="user-b"), filename="追記.docx", data=b"no"
     )
     assert denied is None and err and "権限" in err
+
+
+def test_office_row_stays_with_the_assignee(db: str) -> None:
+    saved, err = store.save_office_file(actor(user_id="user-1"), filename="原本.docx", data=b"v1")
+    assert err is None and saved is not None
+    other = actor(user_id="user-2", teams=["other"])
+    hidden, err = store.get_row(other, saved["id"])
+    assert hidden is None and err and "見つかりません" in err
+    path, _name, msg = store.file_path(other, saved["id"], _body(saved)["file_id"])
+    assert path is None and msg and "見つかりません" in msg
+    removed, err = store.set_deleted(other, saved["id"], True)
+    assert removed is None and err and "見つかりません" in err
+    attached, err = store.add_file(other, saved["id"], filename="追記.txt", mime="text/plain", data=b"x")
+    assert attached is None and err and "見つかりません" in err
+    own_hidden, err = store.set_deleted(actor(user_id="user-1"), saved["id"], True)
+    assert err is None and own_hidden is not None and own_hidden["deleted_at"]
+    own_back, err = store.set_deleted(actor(user_id="user-1"), saved["id"], False)
+    assert err is None and own_back is not None and own_back["deleted_at"] == ""
+
+    planted, err = store.upsert_row(
+        actor(user_id="user-1"), saved["ledger_id"], {"assignee": "user-2", "fields": {"kind": "文書"}}
+    )
+    assert err is None and planted is not None
+    assert planted["assignee"] == "user-1"
+
+    rejected, err = store.upsert_row(
+        actor(user_id="user-1"),
+        saved["ledger_id"],
+        {"business_key": saved["business_key"], "assignee": "山田"},
+    )
+    assert rejected is None and err and "利用者ID" in err
+    blank, err = store.upsert_row(
+        actor(user_id="user-1"),
+        saved["ledger_id"],
+        {"business_key": saved["business_key"], "assignee": ""},
+    )
+    assert blank is None and err and "利用者ID" in err
+
+    moved, err = store.upsert_row(
+        actor(user_id="user-1"),
+        saved["ledger_id"],
+        {"business_key": saved["business_key"], "assignee": "user-2"},
+    )
+    assert err is None and moved is not None and moved["assignee"] == "user-2"
+    gone, err = store.get_row(actor(user_id="user-1"), saved["id"])
+    assert gone is None and err and "見つかりません" in err
+    received, err = store.get_row(other, saved["id"])
+    assert err is None and received is not None
+    assert _body(received)["name"] == "原本.docx"
+
+    hidden_admin, err = store.get_row(actor(user_id="admin-1", admin=True), saved["id"])
+    assert hidden_admin is None and err and "見つかりません" in err
+    db = store.connect()
+    db.execute("UPDATE ledger_rows SET assignee = ? WHERE id = ?", ("山田", saved["id"]))
+    db.commit()
+    admin = actor(user_id="admin-1", admin=True)
+    page, err = store.list_rows(admin, saved["ledger_id"])
+    assert err is None and page is not None
+    assert [row["id"] for row in page["rows"]] == [saved["id"]]
+    others, err = store.list_rows(actor(user_id="user-2", teams=["other"]), saved["ledger_id"])
+    assert err is None and others is not None
+    assert others["rows"] == []
+    fixed, err = store.upsert_row(
+        admin, saved["ledger_id"], {"business_key": saved["business_key"], "assignee": "user-1"}
+    )
+    assert err is None and fixed is not None and fixed["assignee"] == "user-1"
+    back, err = store.get_row(actor(user_id="user-1"), saved["id"])
+    assert err is None and back is not None
+    closed, err = store.get_row(admin, saved["id"])
+    assert closed is None and err and "見つかりません" in err

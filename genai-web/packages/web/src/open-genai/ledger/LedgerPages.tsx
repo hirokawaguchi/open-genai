@@ -1276,7 +1276,7 @@ export const LedgerRowsPage = () => {
             <h2 className='text-std-18B-160 text-solid-gray-900'>{ledger?.name || '台帳'}</h2>
             {ledger?.source_key === 'office' ? (
               <p className='text-dns-14N-130 text-solid-gray-600'>
-                オフィスで保存した文書です。開くと続きを編集でき、保存は同じ行の本体を差し替えます。
+                オフィスで保存した文書です。一覧に出るのは、担当が自分の行です。開くと続きを編集でき、保存は同じ行の本体を差し替えます。
               </p>
             ) : null}
           </div>
@@ -1598,7 +1598,8 @@ export const LedgerRowsPage = () => {
                               <PiCopyBold className='size-4' aria-hidden={true} />
                             </button>
                           ) : null}
-                          {row.deleted_at && ledger?.role === 'admin' ? (
+                          {row.deleted_at &&
+                          (ledger?.role === 'admin' || ledger?.source_key === 'office') ? (
                             <button
                               type='button'
                               className='inline-flex size-8 items-center justify-center rounded-4 border border-solid-gray-300 bg-white text-solid-gray-800 hover:bg-solid-gray-100'
@@ -1816,7 +1817,7 @@ export const LedgerRowsPage = () => {
                     onChange={(e) => setDraftQ(e.target.value)}
                   />
                 </label>
-                {ledger?.role === 'admin' ? (
+                {ledger?.role === 'admin' || ledger?.source_key === 'office' ? (
                   <label className='flex items-center gap-2 text-std-16N-170'>
                     <input
                       type='checkbox'
@@ -2495,7 +2496,7 @@ export const LedgerApiPage = () => {
         <h3 className='text-std-16B-150 text-solid-gray-900'>レコードを読む</h3>
         <p className='text-dns-14N-130 text-solid-gray-600'>
           条件を空にすると、見えているレコードを返します。削除した行は、オーナーが include_deleted=1
-          を付けたときだけ入ります。
+          を付けたときだけ入ります。文書台帳は、担当が自分の行だけを返します。
         </p>
         <ApiBlock>{`GET /ledger/ledgers/${id}/rows?status=&q=&offset=0&limit=50`}</ApiBlock>
         <ApiBlock>{`GET /ledger/rows/{レコードID}`}</ApiBlock>
@@ -2553,7 +2554,7 @@ POST /ledger/rows/{レコードID}`}</ApiBlock>
           出典も、項目としてのファイルも、レコードの添付です。登録は multipart の file です。Office
           のプレビューは文字と表だけを返し、元のファイルは別の取得で落とします。文書台帳への保存は、row_id
           と file_id があると同じ行の本体を差し替え、無いときは下書きの行を作ります。force=1
-          は、開いた版と違っていても上書きします。確定の行を上書きできるのはオーナーです。
+          は、開いた版と違っていても上書きします。文書台帳の行を見られるのは担当だけで、確定の行も担当が上書きできます。
         </p>
         <ApiBlock>{`POST /ledger/rows/{レコードID}/files
 GET  /ledger/rows/{レコードID}/files/{ファイルID}
@@ -2673,7 +2674,7 @@ export const LedgerExportPage = () => {
           キーワード
           <input className={fieldClass} value={q} onChange={(e) => setQ(e.target.value)} />
         </label>
-        {ledger?.role === 'admin' ? (
+        {ledger?.role === 'admin' || ledger?.source_key === 'office' ? (
           <label className='flex items-center gap-2 text-std-16N-170'>
             <input
               type='checkbox'
@@ -2974,11 +2975,18 @@ export const LedgerCardPage = () => {
       'assignee',
       'system',
       '担当',
-      <input
-        className={fieldClass}
-        value={current.assignee}
-        onChange={(e) => setDraft({ ...current, assignee: e.target.value })}
-      />,
+      <>
+        <input
+          className={fieldClass}
+          value={current.assignee}
+          onChange={(e) => setDraft({ ...current, assignee: e.target.value })}
+        />
+        {ledger.source_key === 'office' ? (
+          <span className='mt-1 block text-dns-14N-130 text-solid-gray-600'>
+            別の利用者IDにすると、その人だけがこの行を開けるようになります。
+          </span>
+        ) : null}
+      </>,
     );
   }
   if (systemShown(ledger.system, 'registered_at')) {
@@ -3187,7 +3195,9 @@ export const LedgerCardPage = () => {
               const canRestore =
                 canWrite &&
                 !current.deleted_at &&
-                (current.status !== '確定' || ledger?.role === 'admin');
+                (ledger?.source_key === 'office' ||
+                  current.status !== '確定' ||
+                  ledger?.role === 'admin');
               const formers = (current.files || [])
                 .filter((file) => file.role === 'former')
                 .slice()
@@ -3449,6 +3459,9 @@ export const LedgerAccessPage = () => {
         </h2>
         <p className='text-std-16N-170 text-solid-gray-700'>
           オーナーは台帳を管理するチームです。読み書きと読み取りだけは、それ以外のチームへ個別に渡せます。
+          {ledger?.source_key === 'office'
+            ? ' この台帳の行は、担当の利用者だけが閲覧、編集、削除できます。チームの権限は、自分のファイルを保存できるかどうかを決めます。書いていないチームは、自分のファイルを保存できます。'
+            : ''}
         </p>
         {!ledger ? <p className='text-std-16N-170'>読み込んでいます。</p> : null}
         {ledger && teams.length === 0 ? (
