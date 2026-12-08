@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 import threading
@@ -195,7 +196,7 @@ def _role(row: sqlite3.Row, actor: Actor) -> str | None:
             found = role
     if found:
         return found
-    # 文書台帳は棟の共有置き場。明示した役割が無いチームは読み書きできる。
+    # 文書台帳は棟の共有の保存先。明示した役割が無いチームは、自分の行を読み書きできる。
     if (
         str(row["source_key"] or "") == OFFICE_SOURCE_KEY
         and row["tenant_id"] == actor.tenant_id
@@ -212,6 +213,40 @@ def _can(row: sqlite3.Row, actor: Actor, need: str) -> bool:
     if not actor.is_admin and row["tenant_id"] != actor.tenant_id and need:
         return False
     return ROLE_RANK.get(role, 0) >= ROLE_RANK[need]
+
+
+# 担当の引き継ぎ先。JWT の sub やメールと同じく、空白や表示名は受けない。
+_USER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,79}$")
+
+
+def _user_id_ok(value: str) -> bool:
+    return bool(_USER_ID_RE.fullmatch(value.strip()))
+
+
+def _is_office_ledger(row: sqlite3.Row) -> bool:
+    return str(row["source_key"] or "") == OFFICE_SOURCE_KEY
+
+
+def _office_row_visible(ledger: sqlite3.Row, row: sqlite3.Row, actor: Actor) -> bool:
+    """文書台帳の行は担当者だけ。利用者IDになっていない行は、システム管理者だけが開き直せる。"""
+    if not _is_office_ledger(ledger):
+        return True
+    owner = str(row["assignee"] or "").strip()
+    me = actor.user_id.strip()[:80]
+    if me and owner == me:
+        return True
+    return bool(actor.is_admin and not _user_id_ok(owner))
+
+
+def _row_access(db: sqlite3.Connection, row: sqlite3.Row, actor: Actor, need: str):
+    ledger, err = _ledger_or_error(db, row["ledger_id"], actor, "viewer")
+    if err or ledger is None:
+        return None, err
+    if not _office_row_visible(ledger, row, actor):
+        return None, "行が見つかりません"
+    if need != "viewer" and not _can(ledger, actor, need):
+        return None, "この台帳を操作する権限がありません"
+    return ledger, None
 
 
 def _ledger_or_error(db: sqlite3.Connection, ledger_id: str, actor: Actor, need: str):
@@ -753,17 +788,22 @@ def upsert_row(actor: Actor, ledger_id: str, body: dict[str, Any]) -> tuple[dict
         status = str(body.get("status") or (existing["status"] if existing else statuses[0])).strip()
         if status not in statuses:
             return None, "その状態はこの台帳にありません"
-        if (
-            existing
-            and str(ledger["source_key"] or "") == OFFICE_SOURCE_KEY
-            and existing["status"] == "確定"
-            and status != existing["status"]
-            and _role(ledger, actor) != "admin"
-        ):
-            return None, "確定を戻す権限がありません"
-        assignee = str(
-            body["assignee"] if "assignee" in body else (existing["assignee"] if existing else "")
-        ).strip()[:80]
+        office = _is_office_ledger(ledger)
+        if existing is not None and office and not _office_row_visible(ledger, existing, actor):
+            return None, "行が見つかりません"
+        if office and existing is None:
+            assignee = actor.user_id.strip()[:80]
+        else:
+            assignee = str(
+                body["assignee"] if "assignee" in body else (existing["assignee"] if existing else "")
+            ).strip()[:80]
+            if (
+                office
+                and existing is not None
+                and assignee != str(existing["assignee"] or "").strip()
+                and not _user_id_ok(assignee)
+            ):
+                return None, "担当は利用者IDで指定してください"
         comment = str(
             body["comment"] if "comment" in body else (existing["comment"] if existing else "")
         ).strip()[:500]
@@ -868,7 +908,8 @@ def list_rows(
         ledger, err = _ledger_or_error(db, ledger_id, actor, "viewer")
         if err or ledger is None:
             return None, err
-        if include_deleted and not _can(ledger, actor, "admin"):
+        office = _is_office_ledger(ledger)
+        if include_deleted and not office and not _can(ledger, actor, "admin"):
             include_deleted = False
         where = ["ledger_id = ?"]
         params: list[Any] = [ledger_id]
@@ -880,7 +921,20 @@ def list_rows(
         if assignee:
             where.append("assignee LIKE ? ESCAPE '\\'")
             params.append(_like(assignee))
-        if mine:
+        if office:
+            me = actor.user_id.strip()[:80]
+            if mine or not actor.is_admin:
+                where.append("assignee = ?")
+                params.append(me)
+            else:
+                # 自分の行に加え、担当が利用者IDになっていない行だけを復旧できる。
+                where.append(
+                    "(assignee = ? OR assignee = '' OR length(assignee) > 80 "
+                    "OR assignee GLOB '*[^A-Za-z0-9._:@+-]*' "
+                    "OR assignee GLOB '[^A-Za-z0-9]*')"
+                )
+                params.append(me)
+        elif mine:
             where.append("assignee = ?")
             params.append(actor.user_id.strip()[:80])
         if date_from:
@@ -913,7 +967,7 @@ def get_row(actor: Actor, row_id: str) -> tuple[dict[str, Any] | None, str | Non
         row = db.execute("SELECT * FROM ledger_rows WHERE id = ?", (row_id,)).fetchone()
         if row is None:
             return None, "行が見つかりません"
-        ledger, err = _ledger_or_error(db, row["ledger_id"], actor, "viewer")
+        ledger, err = _row_access(db, row, actor, "viewer")
         if err or ledger is None:
             return None, err
         _audit(db, ledger["id"], actor, "行を見た", row_id)
@@ -927,10 +981,11 @@ def set_deleted(actor: Actor, row_id: str, deleted: bool) -> tuple[dict[str, Any
         row = db.execute("SELECT * FROM ledger_rows WHERE id = ?", (row_id,)).fetchone()
         if row is None:
             return None, "行が見つかりません"
-        need = "admin" if not deleted else "editor"
-        if not deleted:
-            need = "admin"
-        ledger, err = _ledger_or_error(db, row["ledger_id"], actor, need)
+        # 文書台帳は担当本人が削除を戻す。それ以外の台帳は、戻せるのがオーナーだけ。
+        peek = db.execute("SELECT source_key FROM ledgers WHERE id = ?", (row["ledger_id"],)).fetchone()
+        office = peek is not None and str(peek["source_key"] or "") == OFFICE_SOURCE_KEY
+        need = "editor" if deleted or office else "admin"
+        ledger, err = _row_access(db, row, actor, need)
         if err or ledger is None:
             return None, err
         now = _now()
@@ -963,7 +1018,7 @@ def add_file(
         row = db.execute("SELECT * FROM ledger_rows WHERE id = ?", (row_id,)).fetchone()
         if row is None:
             return None, "行が見つかりません"
-        ledger, err = _ledger_or_error(db, row["ledger_id"], actor, "editor")
+        ledger, err = _row_access(db, row, actor, "editor")
         if err or ledger is None:
             return None, err
         file_id = str(uuid.uuid4())
@@ -1325,8 +1380,8 @@ def save_office_file(
         row = db.execute("SELECT * FROM ledger_rows WHERE id = ?", (target,)).fetchone()
         if row is None or str(row["deleted_at"] or "") or row["ledger_id"] != ledger["id"]:
             return None, "行が見つかりません"
-        if str(row["status"] or "") == "確定" and _role(ledger, actor) != "admin":
-            return None, "確定の行を上書きする権限がありません"
+        if not _office_row_visible(ledger, row, actor):
+            return None, "行が見つかりません"
         files = _loads(row["files_json"], [])
         if not isinstance(files, list):
             files = []
@@ -1361,13 +1416,11 @@ def restore_office_body(
         row = db.execute("SELECT * FROM ledger_rows WHERE id = ?", (row_id,)).fetchone()
         if row is None or str(row["deleted_at"] or ""):
             return None, "行が見つかりません"
-        ledger, err = _ledger_or_error(db, row["ledger_id"], actor, "editor")
+        ledger, err = _row_access(db, row, actor, "editor")
         if err or ledger is None:
             return None, err
         if str(ledger["source_key"] or "") != OFFICE_SOURCE_KEY:
             return None, "この行は文書台帳にありません"
-        if str(row["status"] or "") == "確定" and _role(ledger, actor) != "admin":
-            return None, "確定の行を上書きする権限がありません"
         files = _loads(row["files_json"], [])
         if not isinstance(files, list):
             files = []
@@ -1416,7 +1469,7 @@ def file_path(actor: Actor, row_id: str, file_id: str) -> tuple[Path | None, str
         row = db.execute("SELECT * FROM ledger_rows WHERE id = ?", (row_id,)).fetchone()
         if row is None:
             return None, None, "行が見つかりません"
-        ledger, err = _ledger_or_error(db, row["ledger_id"], actor, "viewer")
+        ledger, err = _row_access(db, row, actor, "viewer")
         if err or ledger is None:
             return None, None, err
         files = _loads(row["files_json"], [])
