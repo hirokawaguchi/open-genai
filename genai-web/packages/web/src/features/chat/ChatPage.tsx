@@ -59,6 +59,20 @@ const rememberChatId = (id: string) => {
   }
 };
 
+const hasText = (value: unknown) => typeof value === 'string' && value.trim() !== '';
+
+/** 他画面からの転送（本文かシステムプロンプト）がある。直前の会話へは戻さない。 */
+const hasChatTransfer = (
+  locationState: { content?: unknown; systemContext?: unknown } | null | undefined,
+  search: string,
+) => {
+  if (hasText(locationState?.content) || hasText(locationState?.systemContext)) {
+    return true;
+  }
+  const params = new URLSearchParams(search);
+  return hasText(params.get('content')) || hasText(params.get('systemContext'));
+};
+
 export const ChatPage = () => {
   const {
     setContent,
@@ -85,9 +99,13 @@ export const ChatPage = () => {
       rememberChatId('');
       return;
     }
+    // 文字起こしやプロンプトなどからの転送は、新しい会話の入力欄へ載せる。
+    if (hasChatTransfer(state, search)) {
+      return;
+    }
     const lastId = rememberedChatId();
     if (lastId) navigate(`/chat/${lastId}`, { replace: true });
-  }, [chatId, navigate, state]);
+  }, [chatId, navigate, search, state]);
 
   useEffect(() => {
     if (!chatId || !missingChat) return;

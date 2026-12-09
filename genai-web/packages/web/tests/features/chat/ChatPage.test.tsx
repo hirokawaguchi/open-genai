@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatPage } from '../../../src/features/chat/ChatPage';
 
 const mockPostChat = vi.fn();
+const mockNavigate = vi.fn();
 const mockSetShouldAutoSubmit = vi.fn();
 const mockSetContent = vi.fn();
 const mockSetInputSystemContext = vi.fn();
@@ -31,6 +32,7 @@ vi.mock('react-router', async () => {
       state: null,
       key: 'default',
     }),
+    useNavigate: () => mockNavigate,
     useParams: vi.fn().mockReturnValue({ chatId: undefined }),
   };
 });
@@ -189,6 +191,7 @@ describe('ChatPage', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    sessionStorage.clear();
     mockIsSticky = false;
     mockStoreState = {
       content: '',
@@ -262,6 +265,53 @@ describe('ChatPage', () => {
       await waitFor(() => {
         expect(mockPostChat).not.toHaveBeenCalled();
       });
+    });
+
+    it('opens a new chat when another app transfers text instead of the previous chat', async () => {
+      sessionStorage.setItem('chat-last-id', 'chat-old');
+      const { useLocation } = await import('react-router');
+      vi.mocked(useLocation).mockReturnValue({
+        pathname: '/chat',
+        search: '',
+        hash: '',
+        state: { content: '文字起こし本文' },
+        key: 'default',
+      });
+
+      await act(async () => {
+        renderComponent();
+      });
+
+      expect(mockNavigate).not.toHaveBeenCalledWith('/chat/chat-old', { replace: true });
+      expect(sessionStorage.getItem('chat-last-id')).toBe('chat-old');
+    });
+
+    it('opens a new chat when a prompt or link transfers text', async () => {
+      sessionStorage.setItem('chat-last-id', 'chat-old');
+      const { useLocation } = await import('react-router');
+      vi.mocked(useLocation).mockReturnValue({
+        pathname: '/chat',
+        search: '?content=リンク本文',
+        hash: '',
+        state: { systemContext: 'プロンプト', shouldReset: false },
+        key: 'default',
+      });
+
+      await act(async () => {
+        renderComponent();
+      });
+
+      expect(mockNavigate).not.toHaveBeenCalled();
+    });
+
+    it('returns to the previous chat when opened without a transfer', async () => {
+      sessionStorage.setItem('chat-last-id', 'chat-old');
+
+      await act(async () => {
+        renderComponent();
+      });
+
+      expect(mockNavigate).toHaveBeenCalledWith('/chat/chat-old', { replace: true });
     });
 
     it('does not clear prefilled content from location state when messages are empty', async () => {
