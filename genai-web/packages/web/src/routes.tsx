@@ -47,7 +47,7 @@ import {
   LegacyLedgerRowRedirect,
 } from '@/open-genai/ledger/LedgerPages';
 import { LmsPage } from '@/open-genai/lms/LmsPage';
-import { NishukanPage } from '@/open-genai/nishukan/NishukanPage';
+import { TasklogPage } from '@/open-genai/tasklog/TasklogPage';
 import { NotebookPage } from '@/open-genai/notebook/NotebookPage';
 import { NoticesPage } from '@/open-genai/notices/NoticesPage';
 import { OfficePage } from '@/open-genai/office/OfficePage';
@@ -123,7 +123,9 @@ export const createRoutes = (): RouteObject[] => {
     { path: 'apps/:teamId/chosei', element: <Navigate to='/chosei' replace /> },
     { path: 'lms', element: <LmsPage /> },
     { path: 'apps/:teamId/lms', element: <Navigate to='/lms' replace /> },
-    { path: 'nishukan', element: <NishukanPage /> },
+    { path: 'tasklog', element: <TasklogPage /> },
+    { path: 'apps/:teamId/tasklog', element: <Navigate to='/tasklog' replace /> },
+    { path: 'nishukan', element: <Navigate to='/tasklog?view=timebox' replace /> },
     { path: 'jigyo', element: <Navigate to='/nishukan' replace /> },
     { path: 'apps/:teamId/nishukan', element: <Navigate to='/nishukan' replace /> },
     { path: 'apps/:teamId/jigyo', element: <Navigate to='/nishukan' replace /> },

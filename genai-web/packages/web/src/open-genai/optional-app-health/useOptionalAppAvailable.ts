@@ -65,4 +65,6 @@ export const useProcuretechGenerateAvailable = (): boolean =>
 
 export const useNishukanAvailable = (): boolean => useOptionalAppAvailable('nishukan/config');
 
+export const useTasklogAvailable = (): boolean => useOptionalAppAvailable('tasklog/config');
+
 export const useLmsAvailable = (): boolean => useOptionalAppAvailable('lms/config');

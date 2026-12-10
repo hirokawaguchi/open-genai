@@ -83,7 +83,8 @@ Linux + NVIDIA GPU 機（例: **NVIDIA DGX Spark**）でも動作します。
 | `ngword-app/` | 禁止語・個人情報検知の設定（管理者限定 exApp。添付警告／ナレッジ検知／NER トグル） |
 | `prompt-app/` | プロンプトテンプレートカタログ（標準／個人／グループ共有） |
 | `chosei-app/` | 日程調整（オプション・`profiles: ["chosei"]`。詳細は [`docs/chosei.md`](docs/chosei.md)） |
-| `nishukan-app/` | 二週間の仕事（オプション・`profiles: ["nishukan"]`。詳細は [`docs/nishukan.md`](docs/nishukan.md)） |
+| `tasklog-app/` | 課題管理（オプション・`profiles: ["tasklog"]`。課題・ボード・期枠。経路は `/tasklog`。詳細は [`docs/tasklog.md`](docs/tasklog.md)） |
+| `nishukan-app/` | 二週間の仕事の旧ソース（コンテナは起動しない。期枠は課題管理。詳細は [`docs/nishukan.md`](docs/nishukan.md)） |
 | `lms-app/` | 研修（オプション・`profiles: ["lms"]`。詳細は [`docs/lms.md`](docs/lms.md)） |
 | `doccheck-app/` | 書類領域分割チェック（オプション・`profiles: ["doccheck"]`。詳細は [`docs/doccheck.md`](docs/doccheck.md)） |
 | `patchform-app/` | フォーム（オプション・`profiles: ["patchform"]`。詳細は [`docs/patchform.md`](docs/patchform.md)） |

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import html
 import os
+import time
 from typing import Any
 from urllib.parse import urlparse
 
@@ -126,6 +127,75 @@ async def _user_groups(client: httpx.AsyncClient, token: str, user_id: str) -> l
     if res.status_code != 200:
         return [DEFAULT_GROUP]
     return groups_from_kc(res.json())
+
+
+def person_display_name(user: dict[str, Any]) -> str:
+    """姓と名を、利用者管理と同じく空白区切りでつなぐ。未設定ならログイン名。"""
+    first = str(user.get("firstName") or "").strip()
+    last = str(user.get("lastName") or "").strip()
+    joined = " ".join(part for part in (last, first) if part)
+    return joined or str(user.get("username") or "").strip()
+
+
+_profile_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+_PROFILE_TTL = 60.0
+
+
+def _blank_profile() -> dict[str, Any]:
+    return {"name": "", "kcId": "", "systemAdmin": False}
+
+
+async def member_profiles(idents: list[str]) -> dict[str, dict[str, Any]]:
+    """識別子ごとの表示名と、同一 Keycloak 利用者か、システム管理者か。"""
+    now = time.time()
+    found: dict[str, dict[str, Any]] = {}
+    pending: list[str] = []
+    seen: set[str] = set()
+    for raw in idents:
+        key = (raw or "").strip().lower()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        cached = _profile_cache.get(key)
+        if cached and now - cached[0] < _PROFILE_TTL:
+            found[key] = cached[1]
+            continue
+        pending.append(key)
+    if not pending:
+        return found
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            token = await _admin_token(client)
+            for key in pending:
+                user = await _lookup_user(client, token, key)
+                if not user:
+                    profile = _blank_profile()
+                    _profile_cache[key] = (now, profile)
+                    found[key] = profile
+                    continue
+                groups = await _user_groups(client, token, str(user.get("id") or ""))
+                profile = {
+                    "name": person_display_name(user),
+                    "kcId": str(user.get("id") or ""),
+                    "systemAdmin": "SystemAdminGroup" in groups,
+                }
+                _profile_cache[key] = (now, profile)
+                found[key] = profile
+                for alias in (user.get("email"), user.get("username")):
+                    alias_key = str(alias or "").strip().lower()
+                    if not alias_key:
+                        continue
+                    _profile_cache[alias_key] = (now, profile)
+                    found[alias_key] = profile
+    except Exception as exc:  # noqa: BLE001
+        print(f"[portal-login] 表示名の取得をスキップ: {exc}")
+    return found
+
+
+async def display_names_for(idents: list[str]) -> dict[str, str]:
+    """識別子（メールまたはログイン名）ごとの表示名。Keycloak にいない人は含めない。"""
+    profiles = await member_profiles(idents)
+    return {key: str(row.get("name") or "") for key, row in profiles.items() if row.get("name")}
 
 
 async def _lookup_user(client: httpx.AsyncClient, token: str, ident: str) -> dict[str, Any] | None:

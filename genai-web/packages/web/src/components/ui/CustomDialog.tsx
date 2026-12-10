@@ -45,15 +45,16 @@ export const CustomDialogBody = (props: CustomDialogBodyProps) => {
 
 type CustomDialogPanelProps = {
   className?: string;
+  widthClass?: string;
   children: ReactNode;
 };
 
 export const CustomDialogPanel = (props: CustomDialogPanelProps) => {
-  const { className, children } = props;
+  const { className, widthClass = 'max-w-2xl', children } = props;
 
   return (
     <DialogPanel
-      className={`w-full max-w-2xl rounded-8 border border-solid-gray-420 bg-white p-6 text-left align-middle shadow-xl ${className ?? ''}`}
+      className={`w-full ${widthClass} rounded-8 border border-solid-gray-420 bg-white p-6 text-left align-middle shadow-xl ${className ?? ''}`}
     >
       {children}
     </DialogPanel>
@@ -64,12 +65,18 @@ type CustomDialogProps = {
   className?: string;
   isOpen: boolean;
   position?: 'top' | 'center';
+  /** content はヘッダーと左メニューを残し、アプリ本体の幅に収める。 */
+  frame?: 'viewport' | 'content';
   children: ReactNode;
   onClose?: () => void;
 };
 
 export const CustomDialog = (props: CustomDialogProps) => {
-  const { className, isOpen, position = 'center', children, onClose } = props;
+  const { className, isOpen, position = 'center', frame = 'viewport', children, onClose } = props;
+  const overlayClass =
+    frame === 'content'
+      ? 'fixed top-(--header-height) right-0 bottom-0 left-0 md:left-60'
+      : 'fixed inset-0';
 
   return (
     <Dialog
@@ -82,9 +89,9 @@ export const CustomDialog = (props: CustomDialogProps) => {
         }
       }}
     >
-      <DialogBackdrop className='fixed inset-0 bg-black/30 forced-colors:bg-[#000b]' />
+      <DialogBackdrop className={`${overlayClass} bg-black/30 forced-colors:bg-[#000b]`} />
 
-      <div className='fixed inset-0 overflow-y-auto [scrollbar-gutter:stable]'>
+      <div className={`${overlayClass} overflow-y-auto [scrollbar-gutter:stable]`}>
         <div
           className={`flex min-h-full justify-center p-4 text-center ${position === 'top' ? 'items-start pt-10 lg:pt-20' : 'items-center'}`}
         >

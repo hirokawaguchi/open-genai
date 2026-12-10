@@ -14,6 +14,7 @@ import {
   useLedgerAvailable,
   useLmsAvailable,
   useNishukanAvailable,
+  useTasklogAvailable,
   useNotebookAvailable,
   useOfficeAvailable,
   usePatchformAvailable,
@@ -130,11 +131,20 @@ export const SENGOKU_PATH = '/sengoku';
 /** 戦国国取り exApp の識別子（専用ページへ振り替える対象） */
 export const SENGOKU_EXAPP_ID = 'sengoku';
 
-/** 二週間の仕事は汎用 exApp フォームではなく専用ページで提供する */
+/** 二週間の仕事は Tasklog の期枠ビューへ振り替える */
 export const NISHUKAN_PATH = '/nishukan';
 
-/** 二週間の仕事 exApp の識別子（専用ページへ振り替える対象） */
+/** 二週間の仕事 exApp の識別子（期枠ビューへ振り替える対象） */
 export const NISHUKAN_EXAPP_ID = 'nishukan';
+
+/** Tasklog は汎用 exApp フォームではなく専用ページで提供する */
+export const TASKLOG_PATH = '/tasklog';
+
+/** 期枠ビュー。ナビの「二週間の仕事」はここを開く */
+export const TASKLOG_TIMEBOX_PATH = '/tasklog?view=timebox';
+
+/** Tasklog exApp の識別子（専用ページへ振り替える対象） */
+export const TASKLOG_EXAPP_ID = 'tasklog';
 
 /** 研修は汎用 exApp フォームではなく専用ページで提供する */
 export const LMS_PATH = '/lms';
@@ -193,6 +203,7 @@ export const useRecommendedNavItems = (): NavLinkItem[] => {
   const officeAvailable = useOfficeAvailable();
   const worldmonitorAvailable = useWorldmonitorAvailable();
   const nishukanAvailable = useNishukanAvailable();
+  const tasklogAvailable = useTasklogAvailable();
   const lmsAvailable = useLmsAvailable();
   // 登録済み exApp の表示名・説明は「AIアプリの編集」（レジストリ）の内容に追従させる。
   // 取得前や未登録アプリ（GenU 組み込み・ナレッジ管理）はハードコードの既定値にフォールバック。
@@ -361,7 +372,16 @@ export const useRecommendedNavItems = (): NavLinkItem[] => {
       });
     }
 
-    if (nishukanAvailable && listed(NISHUKAN_EXAPP_ID)) {
+    if (tasklogAvailable && listed(TASKLOG_EXAPP_ID)) {
+      items.push({
+        label: nameOf(TASKLOG_EXAPP_ID, '課題管理'),
+        to: TASKLOG_PATH,
+        description: descOf(
+          TASKLOG_EXAPP_ID,
+          '課題を掲げ、ボードとガントで進め、今期の作業としてスプリントに入れます。',
+        ),
+      });
+    } else if (nishukanAvailable && listed(NISHUKAN_EXAPP_ID)) {
       items.push({
         label: nameOf(NISHUKAN_EXAPP_ID, '二週間の仕事'),
         to: NISHUKAN_PATH,
@@ -492,6 +512,7 @@ export const useRecommendedNavItems = (): NavLinkItem[] => {
     officeAvailable,
     worldmonitorAvailable,
     nishukanAvailable,
+    tasklogAvailable,
     lmsAvailable,
     registryApps,
     catalogLoaded,
@@ -569,7 +590,10 @@ export const pinnedAppHref = (item: PinnedAppItem): string => {
     return officeApp.path;
   }
   if (item.app.value === NISHUKAN_EXAPP_ID) {
-    return NISHUKAN_PATH;
+    return TASKLOG_TIMEBOX_PATH;
+  }
+  if (item.app.value === TASKLOG_EXAPP_ID) {
+    return TASKLOG_PATH;
   }
   if (item.app.value === LMS_EXAPP_ID) {
     return LMS_PATH;
