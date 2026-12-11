@@ -84,6 +84,12 @@ def test_materialize_puts_the_issue_into_the_current_box(db):
     assert placed[0]["sourceIssueKey"] == "TASK-1"
     assert placed[0]["sourceProjectName"] == "通常"
     assert page["generalIssues"][0]["works"][0]["id"] == work["id"]
+    renamed = db.update_issue(member, issue["id"], {"title": "窓口の見直し"})
+    assert renamed["title"] == "窓口の見直し"
+    assert renamed["works"][0]["title"] == "窓口の見直し"
+    placed = db.get_issue(member, work["id"])
+    assert placed["title"] == "窓口の見直し"
+    assert placed["completionText"] == "窓口の見直し"
 
 
 def test_finishing_work_marks_the_issue_resolved(db):

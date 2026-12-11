@@ -1336,13 +1336,77 @@ def _update_general_issue(
         fields.append("done_at = ?")
         values.append(_now() if status["closed"] else None)
         _hist(conn, project["team_id"], access.user_id, "status", status["key"], row["id"])
+    renamed = None
+    if "title" in body or "summary" in body:
+        renamed = values[fields.index("title = ?")]
+        if renamed == row["title"]:
+            renamed = None
     if not fields:
         return _issue_dict(conn, row)
     fields.append("updated_at = ?")
     values.append(_now())
     values.append(row["id"])
     conn.execute(f"UPDATE issues SET {', '.join(fields)} WHERE id = ?", values)
+    if renamed is not None:
+        _rename_linked_works(conn, access, project["team_id"], row["id"], row["title"], renamed)
     return _issue_dict(conn, _issue(conn, row["id"]))
+
+
+def _rename_linked_works(
+    conn: sqlite3.Connection,
+    access: Access,
+    team_id: str,
+    issue_id: str,
+    old_title: str,
+    new_title: str,
+) -> None:
+    """課題の名称を、作業化したスプリントの作業へ写す。"""
+    now = _now()
+    works = conn.execute(
+        "SELECT id, completion_text FROM issues WHERE source_issue_id = ? AND deleted_at IS NULL",
+        (issue_id,),
+    ).fetchall()
+    for work in works:
+        conn.execute(
+            "UPDATE issues SET title = ?, updated_at = ? WHERE id = ?",
+            (new_title, now, work["id"]),
+        )
+        if (work["completion_text"] or "") == old_title:
+            conn.execute(
+                "UPDATE issues SET completion_text = ? WHERE id = ?",
+                (new_title, work["id"]),
+            )
+        _hist(
+            conn,
+            team_id,
+            access.user_id,
+            "title",
+            f"{old_title}→{new_title}",
+            work["id"],
+            _actor_name(access, team_id),
+        )
+
+
+def _align_linked_work_titles(conn: sqlite3.Connection, team_id: str) -> None:
+    """すでに分かれた作業の名称を、元の課題へ揃える。"""
+    rows = conn.execute(
+        "SELECT w.id, w.title, w.completion_text, s.title AS source_title"
+        " FROM issues w"
+        " JOIN issues s ON s.id = w.source_issue_id"
+        " JOIN projects p ON p.id = w.project_id"
+        " WHERE p.team_id = ? AND w.deleted_at IS NULL AND s.deleted_at IS NULL"
+        " AND w.title != s.title",
+        (team_id,),
+    ).fetchall()
+    now = _now()
+    for row in rows:
+        completion = row["completion_text"]
+        if (completion or "") == row["title"]:
+            completion = row["source_title"]
+        conn.execute(
+            "UPDATE issues SET title = ?, completion_text = ?, updated_at = ? WHERE id = ?",
+            (row["source_title"], completion, now, row["id"]),
+        )
 
 
 def create_issue(access: Access, body: dict[str, Any]) -> dict[str, Any]:
@@ -2024,6 +2088,7 @@ def home(access: Access, team_id: str | None) -> dict[str, Any]:
     access.team(chosen)
     with _lock, _connect() as conn:
         settings = _settings(conn, chosen, access.tenant_id)
+        _align_linked_work_titles(conn, chosen)
         week_start = int(settings["week_start"])
         chief = settings["chief_user_id"]
         current_start, current_end = box_bounds(today(), week_start)
