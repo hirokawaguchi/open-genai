@@ -80,6 +80,8 @@ deletion-report-*.txt
 !/docs/browser.md
 !/docs/ledger.md
 !/docs/lms.md
+!/docs/tasklog.md
+!/docs/nishukan.md
 !/docs/worldmonitor.md
 !/docs/shimen.md
 

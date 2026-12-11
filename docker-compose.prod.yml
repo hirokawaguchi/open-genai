@@ -111,8 +111,8 @@ services:
       - PROMPT_APP_URL=${PROMPT_APP_URL:-http://prompt-app:8009/invoke}
       # 日程調整（profiles: ["chosei"] で起動。未起動時は専用ページが案内を表示）
       - CHOSEI_APP_URL=${CHOSEI_APP_URL:-http://chosei-app:8010/invoke}
-      # 二週間の仕事（profiles: ["nishukan"] で起動。未起動時は専用ページが案内を表示）
-      - NISHUKAN_APP_URL=${NISHUKAN_APP_URL:-http://nishukan-app:8020/invoke}
+      # Tasklog（profiles: ["tasklog"]。未起動時は専用ページが案内を表示）
+      - TASKLOG_APP_URL=${TASKLOG_APP_URL:-http://tasklog-app:8024/invoke}
       # 研修（profiles: ["lms"] で起動。未起動時は専用ページが案内を表示）
       - LMS_APP_URL=${LMS_APP_URL:-http://lms-app:8021/invoke}
       - CHOSEI_PUBLIC_ENDPOINT=${CHOSEI_PUBLIC_ENDPOINT:-${PUBLIC_URL:-}}
@@ -874,22 +874,22 @@ services:
     init: true
     restart: unless-stopped
 
-  # 任意: 二週間の仕事（`COMPOSE_PROFILES=nishukan` または `--profile nishukan`）
-  # ホストポートは公開しない。画面と受付鍵は backend からのみ到達する。
-  nishukan-app:
-    profiles: ["nishukan"]
+  # 任意: Tasklog（`COMPOSE_PROFILES=tasklog` または `--profile tasklog`）
+  # ホストポートは公開しない。画面は backend からのみ到達する。
+  tasklog-app:
+    profiles: ["tasklog"]
     build:
       context: .
-      dockerfile: nishukan-app/Dockerfile
-    container_name: open-genai-nishukan-app
+      dockerfile: tasklog-app/Dockerfile
+    container_name: open-genai-tasklog-app
     environment:
       - RAG_API_KEY=${RAG_API_KEY:-local-rag-key}
       - INTERNAL_SIGNING_SECRET=${INTERNAL_SIGNING_SECRET:?INTERNAL_SIGNING_SECRET を設定してください}
-      - NISHUKAN_DB_PATH=/data/nishukan.db
+      - TASKLOG_DB_PATH=/data/tasklog.db
     volumes:
-      - nishukan_app_data:/data
+      - tasklog_app_data:/data
     expose:
-      - "8020"
+      - "8024"
     restart: unless-stopped
 
   # 任意: 研修（`COMPOSE_PROFILES=lms` または `--profile lms`）
@@ -980,5 +980,7 @@ volumes:
   procuretech_hearing_app_data:
   ssh_app_data:
   browser_app_data:
+  # 旧・二週間の仕事の台帳。コンテナは起動しない。消すときはこのボリュームも明示して消す。
   nishukan_app_data:
+  tasklog_app_data:
   lms_app_data:

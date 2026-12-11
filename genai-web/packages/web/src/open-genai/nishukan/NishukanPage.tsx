@@ -91,6 +91,7 @@ const Shell = ({
   description,
   toolbar,
   help,
+  embedded = false,
   children,
 }: {
   documentTitle: string;
@@ -98,25 +99,34 @@ const Shell = ({
   description: string;
   toolbar?: ReactNode;
   help?: ReactNode;
+  embedded?: boolean;
   children: ReactNode;
-}) => (
-  <LayoutBody>
-    <PageTitle title={documentTitle} />
-    <div className={shellClass}>
-      <div className='flex min-w-0 items-baseline gap-3'>
-        <h1 className='shrink-0 text-std-16B-170 text-solid-gray-900'>{title}</h1>
-        {description && (
-          <p className='truncate text-dns-14N-130 text-solid-gray-600' title={description}>
-            {description}
-          </p>
-        )}
-      </div>
+}) => {
+  const body = (
+    <div className={embedded ? 'flex h-[calc(100dvh-var(--header-height)-4.5rem)] min-h-0 w-full flex-col gap-2 overflow-hidden' : shellClass}>
+      {!embedded && (
+        <div className='flex min-w-0 items-baseline gap-3'>
+          <h1 className='shrink-0 text-std-16B-170 text-solid-gray-900'>{title}</h1>
+          {description && (
+            <p className='truncate text-dns-14N-130 text-solid-gray-600' title={description}>
+              {description}
+            </p>
+          )}
+        </div>
+      )}
       {toolbar}
       {children}
       {help}
     </div>
-  </LayoutBody>
-);
+  );
+  if (embedded) return body;
+  return (
+    <LayoutBody>
+      <PageTitle title={documentTitle} />
+      {body}
+    </LayoutBody>
+  );
+};
 
 const HelpDialog = ({
   open,
@@ -206,7 +216,13 @@ const HelpDialog = ({
  * 二週間の仕事。Compose profiles: ["nishukan"] 未起動時は有効化手順を案内する。
  * 課題は個人に割り当てない。期枠と優先度と完了の判定は所属長が行う。
  */
-export const NishukanPage = () => {
+export const NishukanPage = ({
+  embedded = false,
+  teamId: teamIdFromParent = null,
+}: {
+  embedded?: boolean;
+  teamId?: string | null;
+} = {}) => {
   const { documentTitle, title, description, howToUse } = useRegisteredAppMeta(
     COMMON_EXAPPS_TEAM_ID,
     NISHUKAN_EXAPP_ID,
@@ -214,7 +230,10 @@ export const NishukanPage = () => {
     'チームの仕事を２週間単位で区切り、その中で何をどこまでやるかを管理します。',
   );
   const { isLoading: configLoading, unavailable, error: configError } = useNishukanConfig();
-  const [teamId, setTeamId] = useState<string | null>(null);
+  const [teamId, setTeamId] = useState<string | null>(teamIdFromParent);
+  useEffect(() => {
+    if (teamIdFromParent) setTeamId(teamIdFromParent);
+  }, [teamIdFromParent]);
   const { home, isLoading, loadError, mutate } = useNishukanHome(teamId, !unavailable);
   const actions = useNishukanActions();
   const [selected, setSelected] = useState<NishukanIssue | null>(null);
@@ -241,7 +260,7 @@ export const NishukanPage = () => {
 
   if (configLoading || (isLoading && !home)) {
     return (
-      <Shell documentTitle={documentTitle} title={title} description={description} help={help}>
+      <Shell documentTitle={documentTitle} title={title} description={description} help={help} embedded={embedded}>
         <p className='text-dns-16N-130'>読み込み中…</p>
       </Shell>
     );
@@ -249,11 +268,11 @@ export const NishukanPage = () => {
 
   if (!home || unavailable || home.enabled === false) {
     return (
-      <Shell documentTitle={documentTitle} title={title} description={description} help={help}>
+      <Shell documentTitle={documentTitle} title={title} description={description} help={help} embedded={embedded}>
         <p className='text-dns-16N-130 text-solid-gray-800' role='alert'>
           {loadError ||
             configError ||
-            '二週間の仕事はまだ有効になっていません。`docker compose --profile nishukan up -d` で起動してください。'}
+            '期枠ビューはまだ有効になっていません。`docker compose --profile tasklog up -d` で起動してください。'}
         </p>
       </Shell>
     );
@@ -335,11 +354,12 @@ export const NishukanPage = () => {
       title={title}
       description={description}
       help={help}
+      embedded={embedded}
       toolbar={
         <div className='flex flex-wrap items-center justify-between gap-2'>
           <div
             role='tablist'
-            aria-label='二週間の仕事'
+            aria-label='期枠'
             className='flex gap-1 overflow-x-auto border-b border-solid-gray-300'
           >
             <button
@@ -362,7 +382,7 @@ export const NishukanPage = () => {
             </button>
           </div>
           <div className='flex items-center gap-2'>
-            {data.teams && data.teams.length > 1 && (
+            {!embedded && data.teams && data.teams.length > 1 && (
               <select
                 id='nishukan-team'
                 aria-label='チーム'
@@ -910,6 +930,9 @@ export const NishukanPage = () => {
                                   setSelected(issue);
                                 }}
                               >
+                                {issue.sourceIssueKey ? (
+                                  <span className='block text-dns-14B-130 text-blue-900'>{issue.sourceIssueKey}</span>
+                                ) : null}
                                 <span className='text-std-16N-170'>{issue.title}</span>
                                 <span className='block text-dns-14N-130 text-solid-gray-600'>
                                   {issue.size

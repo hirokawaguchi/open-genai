@@ -17,6 +17,7 @@ const FOOTER_HIDDEN_PATHS = [
   '/apps',
   '/notebook',
   '/nishukan',
+  '/tasklog',
   '/lms',
   '/procuretech-editor',
   '/procuretech-navigator',

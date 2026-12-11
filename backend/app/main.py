@@ -104,6 +104,7 @@ PUBLIC_PATH_PREFIXES = (
     "/redoc",
     # 定型の受付鍵だけで呼ぶ。画面のボタンはログイン側の /nishukan/templates/.../arrivals。
     "/nishukan/arrivals/",
+    "/tasklog/arrivals/",
 )
 
 
@@ -183,8 +184,10 @@ GENERATE_APP_API_KEY = os.environ.get("EDITOR_COMPOSE_API_KEY") or os.environ.ge
 # 実 API は /sengoku/* プロキシ。endpoint 末尾の /invoke はヘルスチェック導出用（実体なし可）。
 SENGOKU_APP_URL = os.environ.get("SENGOKU_APP_URL", "http://sengoku-app:8019/invoke")
 
-# 二週間の仕事（Compose profiles: ["nishukan"]）。実 API は /nishukan/* プロキシ。
+# 二週間の仕事（Compose profiles: ["nishukan"]）。画面は Tasklog の期枠ビューへ移した。
 NISHUKAN_APP_URL = os.environ.get("NISHUKAN_APP_URL", "http://nishukan-app:8020/invoke")
+# Tasklog（Compose profiles: ["tasklog"]）。実 API は /tasklog/*。期枠の受付 URL /nishukan/arrivals/ もここへ届く。
+TASKLOG_APP_URL = os.environ.get("TASKLOG_APP_URL", "http://tasklog-app:8024/invoke")
 # 研修 LMS（Compose profiles: ["lms"]）。実 API は /lms/* プロキシ。
 LMS_APP_URL = os.environ.get("LMS_APP_URL", "http://lms-app:8021/invoke")
 # 自治体予算（Compose profiles: ["budget"]）。実 API は /budget/* プロキシ。
@@ -707,6 +710,37 @@ NISHUKAN_SEED: dict[str, Any] = {
     "status": "published",
 }
 
+# Tasklog（共通アプリ）。UI は専用ページ /tasklog。期枠ビューが二週間の仕事。
+TASKLOG_SEED: dict[str, Any] = {
+    "exAppId": "tasklog",
+    "teamId": COMMON_TEAM_ID,
+    "exAppName": "課題管理",
+    "endpoint": (
+        TASKLOG_APP_URL
+        if TASKLOG_APP_URL.endswith("/invoke")
+        else TASKLOG_APP_URL.rstrip("/") + "/invoke"
+    ),
+    "apiKey": RAG_API_KEY,
+    "config": "",
+    "placeholder": "",
+    "description": "課題を掲げ、ボードとガントで進め、今期の作業としてスプリントに入れます。",
+    "howToUse": (
+        "## 使い方\n\n"
+        "- 専用ページ「課題管理」でプロジェクトを登録し、開きます。\n"
+        "- タブで課題、ボード、ガント、Wiki、スプリントを切り替えます。チームはプロジェクト一覧で選んだものをスプリントでも使います。\n"
+        "- 課題は表です。キーを開くと、状態、担当者、優先度、開始日、期限日、詳細、コメントを変えます。\n"
+        "- 「今期の作業にする」で、その課題を解く作業をチームの今期の箱へ入れます。課題はボードに残ります。\n"
+        "- ボードではカードを列へドラッグして状態を変えます。ガントの棒は開始日と期限日です。\n"
+        "- Wiki は左に本文、右に検索とタグとページ一覧です。スプリントはチームの14日の箱です。\n"
+        "- 件名、詳細、完了条件、Wiki の本文で迷ったときは「案を出す」を押します。欄に入るだけで、保存は別に押します。\n"
+        "- 外部システムは、これまでどおり受付鍵で `POST /api/nishukan/arrivals/{定型ID}` を呼びます。\n"
+        "- 有効化: `docker compose --profile tasklog up -d` または `COMPOSE_PROFILES=tasklog`。\n"
+        "- ファイル、GitHub 連携、ノートブックのエージェントからの操作は、この版にはまだありません。\n"
+    ),
+    "copyable": False,
+    "status": "published",
+}
+
 # 研修 LMS（共通アプリ）。UI は専用ページ /lms。未起動時は /health 失敗で一覧非表示。
 LMS_SEED: dict[str, Any] = {
     "exAppId": "lms",
@@ -1194,7 +1228,7 @@ EXAPP_SEEDS = [
     NGWORD_SEED,
     PROMPT_SEED,
     CHOSEI_SEED,
-    NISHUKAN_SEED,
+    TASKLOG_SEED,
     LMS_SEED,
     DOCCHECK_SEED,
     PATCHFORM_SEED,
@@ -1318,6 +1352,31 @@ _STALE_SEED_LABEL_MIGRATIONS: list[dict[str, Any]] = [
         ),
     },
     {
+        "seed": TASKLOG_SEED,
+        "old_name": "Tasklog",
+        "old_description": "課題、ボード、二週間の期枠でチームの仕事を管理します。",
+        "old_howto_markers": (
+            "ガント、Wiki、ファイル、GitHub 連携は、この版にはまだありません。",
+        ),
+    },
+    {
+        "seed": TASKLOG_SEED,
+        "old_name": "Tasklog",
+        "old_description": "課題、ボード、ガント、Wiki、二週間の期枠でチームの仕事を管理します。",
+        "old_howto_markers": (
+            "専用ページ「Tasklog」",
+            "期枠は二週間の仕事で",
+        ),
+    },
+    {
+        "seed": TASKLOG_SEED,
+        "old_name": "（スプリントへ改名する前のタブ名）",
+        "old_description": "課題を掲げ、ボードとガントで進め、今期の作業として期枠に入れます。",
+        "old_howto_markers": (
+            "タブで課題、ボード、ガント、Wiki、期枠を切り替えます。",
+        ),
+    },
+    {
         "seed": LEDGER_SEED,
         "old_name": "台帳",
         "old_description": "手続きの確定後や、直接の登録で行を管理します。項目は後から足せます。",
@@ -1372,10 +1431,21 @@ def _migrate_procuretech_exapp_id() -> None:
     teams_store.reassign_exapp_refs(COMMON_TEAM_ID, old_id, new_id)
 
 
+def _migrate_nishukan_catalog_to_tasklog() -> None:
+    """カタログの二週間の仕事を Tasklog へ付け替える。台帳データは移さない。"""
+    old_id = "nishukan"
+    new_id = TASKLOG_SEED["exAppId"]
+    old = teams_store.get_exapp(COMMON_TEAM_ID, old_id)
+    if not old:
+        return
+    teams_store.reassign_exapp_refs(COMMON_TEAM_ID, old_id, new_id)
+    teams_store.delete_exapp(COMMON_TEAM_ID, old_id, allow_builtin=True)
+
+
 def _migrate_jigyo_exapp_id() -> None:
     """登録 ID を jigyo から nishukan へ付け替える。台帳データは引き継がない。"""
     old_id = "jigyo"
-    new_id = NISHUKAN_SEED["exAppId"]
+    new_id = TASKLOG_SEED["exAppId"]
     old = teams_store.get_exapp(COMMON_TEAM_ID, old_id)
     if not old:
         return
@@ -1971,6 +2041,10 @@ def _startup() -> None:
         _migrate_jigyo_exapp_id()
     except Exception as e:  # noqa: BLE001
         print(f"[startup] 二週間の仕事 ID の移行に失敗: {e}")
+    try:
+        _migrate_nishukan_catalog_to_tasklog()
+    except Exception as e:  # noqa: BLE001
+        print(f"[startup] Tasklog へのカタログ移行に失敗: {e}")
     try:
         _migrate_hearing_to_notebook()
     except Exception as e:  # noqa: BLE001
@@ -4544,6 +4618,7 @@ def _official_service_endpoints() -> list[tuple[str, str]]:
         ("office-excel", f"{OFFICE_UPSTREAM}/invoke"),
         ("office-powerpoint", f"{OFFICE_UPSTREAM}/invoke"),
         ("lms", _as_invoke_url(LMS_APP_URL)),
+        ("tasklog", _as_invoke_url(TASKLOG_APP_URL)),
     ]
 
 
@@ -6202,16 +6277,31 @@ async def _proxy_chosei(
     return JSONResponse(status_code=res.status_code, content=payload)
 
 
-def _nishukan_app_url(path: str) -> str:
-    if NISHUKAN_APP_URL.endswith("/invoke"):
-        base = NISHUKAN_APP_URL[: -len("/invoke")]
+def _tasklog_app_url(path: str) -> str:
+    if TASKLOG_APP_URL.endswith("/invoke"):
+        base = TASKLOG_APP_URL[: -len("/invoke")]
     else:
-        base = NISHUKAN_APP_URL.rstrip("/")
+        base = TASKLOG_APP_URL.rstrip("/")
     return base + path
 
 
+def _nishukan_app_url(path: str) -> str:
+    """期枠の受付 URL も Tasklog の台帳へ届ける。"""
+    return _tasklog_app_url(path)
+
+
+def _tasklog_members(team_id: str) -> list[dict[str, str]]:
+    return [
+        {
+            "userId": row["userId"],
+            "userName": row.get("username") or row["userId"],
+        }
+        for row in teams_store.list_team_users(team_id)
+    ]
+
+
 def _nishukan_access_payload(user_id: str, claims: dict[str, Any]) -> dict[str, Any]:
-    """活性棟のチームだけを、二週間の仕事へ渡す。"""
+    """活性棟のチームとメンバーを、Tasklog へ渡す。"""
     tenant_id = _active_tenant_id(user_id, claims)
     teams: list[dict[str, Any]] = []
     if _is_system_admin(claims):
@@ -6225,6 +6315,7 @@ def _nishukan_access_payload(user_id: str, claims: dict[str, Any]) -> dict[str, 
                     "admin": True,
                     "member": True,
                     "inherited": False,
+                    "members": _tasklog_members(team["teamId"]),
                 }
             )
         return {"userId": user_id, "tenantId": tenant_id, "teams": teams}
@@ -6240,6 +6331,7 @@ def _nishukan_access_payload(user_id: str, claims: dict[str, Any]) -> dict[str, 
                 "admin": teams_store.is_team_admin(team["teamId"], user_id),
                 "member": True,
                 "inherited": False,
+                "members": _tasklog_members(team["teamId"]),
             }
         )
     for team in teams_store.list_inherited_teams_for_user(user_id):
@@ -6255,19 +6347,55 @@ def _nishukan_access_payload(user_id: str, claims: dict[str, Any]) -> dict[str, 
                 "admin": False,
                 "member": True,
                 "inherited": True,
+                "members": _tasklog_members(team["teamId"]),
             }
         )
     return {"userId": user_id, "tenantId": tenant_id, "teams": teams}
 
 
-def _nishukan_headers(request: Request) -> tuple[JSONResponse | None, dict[str, str]]:
+async def _apply_member_display_names(payload: dict[str, Any], claims: dict[str, Any]) -> None:
+    """担当者は姓名で出す。同じ Keycloak 利用者は一つにまとめ、スーパーユーザは管理者の画面にだけ残す。"""
+    idents: list[str] = [str(claims.get("sub") or claims.get("email") or "")]
+    for team in payload.get("teams") or []:
+        for member in team.get("members") or []:
+            user_id = str(member.get("userId") or "").strip()
+            if user_id:
+                idents.append(user_id)
+    profiles = await portal_login.member_profiles(idents)
+    operator_admin = _is_system_admin(claims)
+    for team in payload.get("teams") or []:
+        show_super = operator_admin or bool(team.get("admin"))
+        kept: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        for member in team.get("members") or []:
+            key = str(member.get("userId") or "").strip().lower()
+            profile = profiles.get(key) or {}
+            kc_id = str(profile.get("kcId") or "")
+            if kc_id:
+                if kc_id in seen_ids:
+                    continue
+                seen_ids.add(kc_id)
+            name = str(profile.get("name") or "")
+            if name:
+                member["userName"] = name
+            if profile.get("systemAdmin") and not show_super:
+                continue
+            kept.append(member)
+        team["members"] = kept
+    operator = str(claims.get("sub") or claims.get("email") or "").strip().lower()
+    payload["userName"] = str((profiles.get(operator) or {}).get("name") or "")
+
+
+async def _nishukan_headers(request: Request) -> tuple[JSONResponse | None, dict[str, str]]:
     claims = _claims_from_request(request)
     user_id = _user_id(claims)
     if not user_id:
         return JSONResponse(status_code=401, content={"error": "認証が必要です"}), {}
+    payload = _nishukan_access_payload(user_id, claims)
+    await _apply_member_display_names(payload, claims)
     raw = base64.b64encode(
         json.dumps(
-            _nishukan_access_payload(user_id, claims),
+            payload,
             ensure_ascii=False,
             separators=(",", ":"),
             sort_keys=True,
@@ -6282,7 +6410,7 @@ def _nishukan_headers(request: Request) -> tuple[JSONResponse | None, dict[str, 
         "x-user-groups": groups_str,
         "x-user-tags": team_ids,
         "x-scope": scope,
-        "x-nishukan-access": raw,
+        "x-tasklog-access": raw,
         **intauth.signed_headers(user_id, groups_str, scope, team_ids),
     }
     return None, headers
@@ -6301,9 +6429,9 @@ async def _proxy_nishukan(
             status_code=503,
             content={
                 "error": (
-                    "二週間の仕事に接続できませんでした。"
-                    "有効化するには `docker compose --profile nishukan up -d` "
-                    "または `COMPOSE_PROFILES=nishukan` を設定してください。"
+                    "課題管理に接続できませんでした。"
+                    "有効化するには `docker compose --profile tasklog up -d` "
+                    "または `COMPOSE_PROFILES=tasklog` を設定してください。"
                     f"（詳細: {e}）"
                 ),
                 "enabled": False,
@@ -6312,12 +6440,52 @@ async def _proxy_nishukan(
     try:
         payload = res.json()
     except ValueError:
-        payload = {"error": "二週間の仕事から不正な応答を受け取りました"}
+        payload = {"error": "課題管理から不正な応答を受け取りました"}
     return JSONResponse(status_code=res.status_code, content=payload)
+
+
+@app.post("/tasklog/draft")
+async def tasklog_draft(request: Request) -> JSONResponse:
+    """空欄の案を一回のチャット補完で返す。課題管理の台帳には書かない。"""
+    _user_id, tenant_id, claims = _request_scope(request)
+    body = await request.json()
+    kind = str(body.get("kind") or "")
+    title = str(body.get("title") or "")[:200]
+    hint = str(body.get("hint") or "")[:500]
+    note = str(body.get("body") or "")[:2000]
+    source = "\n".join(part for part in (title, hint, note) if part.strip())
+    if kind not in {"completion", "detail", "titles", "wiki"}:
+        return JSONResponse(status_code=400, content={"error": "どの案を出すか指定してください。"})
+    if not source.strip():
+        return JSONResponse(status_code=400, content={"error": "件名かメモを書いてから、案を出します。"})
+    denied = _model_denied(claims, None)
+    if denied:
+        return JSONResponse(status_code=403, content={"error": denied})
+    ng = _ngword_denied(request, source)
+    if ng:
+        return JSONResponse(status_code=403, content={"error": ng})
+    from app.tasklog_draft import DraftError, build_draft
+
+    try:
+        result = await build_draft(
+            kind,
+            _masked_prompt(title, tenant_id),
+            _masked_prompt(hint, tenant_id),
+            _masked_prompt(note, tenant_id),
+        )
+    except DraftError as e:
+        return JSONResponse(status_code=502, content={"error": e.message})
+    except Exception:  # noqa: BLE001
+        return JSONResponse(status_code=502, content={"error": "案を出せませんでした。"})
+    return JSONResponse(content=result)
 
 
 @app.api_route(
     "/nishukan/{path:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+)
+@app.api_route(
+    "/tasklog/{path:path}",
     methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
 )
 async def nishukan_proxy(path: str, request: Request) -> JSONResponse:
@@ -6332,7 +6500,7 @@ async def nishukan_proxy(path: str, request: Request) -> JSONResponse:
             "content-type": "application/json",
         }
         return await _proxy_nishukan(request.method, url, headers, body)
-    err, headers = _nishukan_headers(request)
+    err, headers = await _nishukan_headers(request)
     if err:
         return err
     headers["content-type"] = "application/json"

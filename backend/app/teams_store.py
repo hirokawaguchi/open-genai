@@ -244,6 +244,7 @@ OFFICIAL_CATALOG_EXAPP_IDS = (
     "ssh",
     "browser",
     "lms",
+    "tasklog",
     "worldmonitor",
     "budget",
 )
@@ -262,6 +263,7 @@ RECOMMENDED_SETTING_KEY = "recommendedExAppIds"
 RECOMMENDED_BACKFILL_IDS = (
     "rag",
     "lms",
+    "tasklog",
     "worldmonitor",
     "budget",
     "ledger",

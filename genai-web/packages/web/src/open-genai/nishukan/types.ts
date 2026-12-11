@@ -12,6 +12,15 @@ export type NishukanComment = {
   createdAt: string;
 };
 
+export type NishukanSizeChange = {
+  id: string;
+  actor: string;
+  actorName: string;
+  action: string;
+  detail: string;
+  createdAt: string;
+};
+
 export type NishukanIssue = {
   id: string;
   projectId: string;
@@ -30,12 +39,15 @@ export type NishukanIssue = {
   completionText: string;
   completionMode: string | null;
   timeboxStart: string | null;
+  sourceIssueKey?: string;
+  sourceProjectName?: string;
   templateId: string | null;
   templateName?: string;
   dueDate: string | null;
   createdAt: string;
   checks: NishukanCheck[];
   comments: NishukanComment[];
+  sizeHistory?: NishukanSizeChange[];
 };
 
 export type NishukanTemplate = {
@@ -69,6 +81,15 @@ export type NishukanBox = {
   forecastSize?: number;
   routineReserve?: number;
   issues?: NishukanIssue[];
+  weekdays?: number;
+  baseline?: number | null;
+  doneSize?: number;
+  teamValue?: number | null;
+};
+
+export type NishukanCompletedWork = {
+  title: string;
+  size: number;
 };
 
 export type NishukanHome = {
@@ -86,6 +107,7 @@ export type NishukanHome = {
   templates?: NishukanTemplate[];
   boxes?: { previous: NishukanBox; current: NishukanBox; next: NishukanBox };
   pace?: number;
+  completedWork?: NishukanCompletedWork[];
   planIssues?: NishukanIssue[];
   leaveIssues?: NishukanIssue[];
   routine?: {
