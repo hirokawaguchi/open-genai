@@ -117,23 +117,26 @@ const createApiClient = (baseURL: string) => {
     return { data, status: res.status };
   };
 
-  const getBlob = async (
+  const requestBlob = async (
+    method: 'GET' | 'POST',
     path: string,
+    body: unknown,
     options?: RequestOptions,
     retried = false,
   ): Promise<{ blob: Blob; disposition: string | null; status: number }> => {
     const url = buildUrl(baseURL, path, options?.params);
-    const authHeaders = await getAuthHeaders(false);
+    const authHeaders = await getAuthHeaders(body !== undefined);
 
     const res = await fetch(url, {
-      method: 'GET',
+      method,
       headers: { ...authHeaders, ...options?.headers },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
     });
 
     if (!res.ok) {
       if (res.status === 401) {
         if (!retried && (await refreshSession())) {
-          return getBlob(path, options, true);
+          return requestBlob(method, path, body, options, true);
         }
         handleUnauthorized();
       }
@@ -237,7 +240,10 @@ const createApiClient = (baseURL: string) => {
 
   return {
     get: <T>(path: string, options?: RequestOptions) => request<T>('GET', path, undefined, options),
-    getBlob,
+    getBlob: (path: string, options?: RequestOptions) =>
+      requestBlob('GET', path, undefined, options),
+    postBlob: (path: string, body: unknown, options?: RequestOptions) =>
+      requestBlob('POST', path, body, options),
     getBinary,
     postBinary,
     putBinary,

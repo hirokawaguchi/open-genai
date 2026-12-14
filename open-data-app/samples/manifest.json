@@ -1,0 +1,51 @@
+{
+  "version": "sample-2025-04-04",
+  "acquiredAt": "2025-04-04",
+  "sourceUrl": "https://example.jp/open-data/",
+  "datasetCsv": {
+    "path": "datasets.csv",
+    "sha256": "4073a1d01651a67f4511952ecc5c3fe62e8a339b65f75f3db2a8d3406ddde216",
+    "public": true,
+    "nonPii": true,
+    "columns": {
+      "id": ["データセットID", "公開ID"],
+      "title": "データ名",
+      "description": "概要",
+      "category": "分類",
+      "year": "年度",
+      "sourceUrl": "案内URL",
+      "updatedAt": "更新日",
+      "license": "利用条件"
+    }
+  },
+  "resourceCsv": {
+    "path": "resources.csv",
+    "sha256": "46b927557550f4b5700976ff3f6790a4ecf75bd965f92efd5b9f4fa752d5d260",
+    "public": true,
+    "nonPii": true,
+    "columns": {
+      "id": "公開ID",
+      "datasetId": "データ公開ID",
+      "title": "ファイル名",
+      "format": "形式",
+      "sourceUrl": "掲載URL",
+      "updatedAt": "更新日"
+    }
+  },
+  "assets": [
+    {
+      "resourceId": "sample-population-csv",
+      "path": "population.csv",
+      "sha256": "040e93c4793e626c2bc4b6b66f438698f6e65a5c0a64b080c82abc9bcbe171d1",
+      "public": true,
+      "nonPii": true,
+      "analysisEnabled": true,
+      "columns": [
+        {"name": "地区", "type": "string", "label": "地区"},
+        {"name": "集計日", "type": "date", "label": "集計日"},
+        {"name": "人口", "type": "integer", "label": "人口", "unit": "人", "aggregatable": true},
+        {"name": "世帯数", "type": "integer", "label": "世帯数", "unit": "世帯", "aggregatable": true}
+      ]
+    }
+  ]
+}

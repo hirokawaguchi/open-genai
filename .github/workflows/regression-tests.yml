@@ -42,6 +42,28 @@ jobs:
       - name: Run pytest
         run: pytest
 
+  open-data-regression:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: open-data-app
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt -r ../backend/requirements.txt -r ../tests/requirements.txt
+
+      - name: Test Open Data
+        run: python -m pytest tests
+
+      - name: Test the authenticated Open Data gateway
+        working-directory: .
+        run: python -m pytest open-data-app/integration/test_gateway.py
+
   web-regression:
     runs-on: ubuntu-latest
     defaults:
@@ -76,6 +98,7 @@ jobs:
             tests/features/generate-image/utils/parseAssistantImageContent.test.ts \
             tests/features/exapp/components/ExAppConversationList.test.tsx \
             tests/open-genai/office \
+            tests/open-genai/open-data \
             tests/open-genai/ssh/sshWsUrl.test.ts \
             tests/open-genai/ssh/encodePty.test.ts \
             tests/open-genai/browser/browserWsUrl.test.ts \
