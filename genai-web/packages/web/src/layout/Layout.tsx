@@ -23,6 +23,7 @@ const FOOTER_HIDDEN_PATHS = [
   '/procuretech-navigator',
   '/sengoku',
   '/budget',
+  '/mail',
   '/worldmonitor',
   '/browser',
   '/office',

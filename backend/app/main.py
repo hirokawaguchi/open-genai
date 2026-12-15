@@ -53,6 +53,7 @@ from . import (
     image_supplement,
     filesig,
     image_gen,
+    mail_attach,
     intauth,
     llm,
     ngwords,
@@ -192,6 +193,8 @@ TASKLOG_APP_URL = os.environ.get("TASKLOG_APP_URL", "http://tasklog-app:8024/inv
 LMS_APP_URL = os.environ.get("LMS_APP_URL", "http://lms-app:8021/invoke")
 # 自治体予算（Compose profiles: ["budget"]）。実 API は /budget/* プロキシ。
 BUDGET_APP_URL = os.environ.get("BUDGET_APP_URL", "http://budget-app:8022/invoke")
+# メール（Compose profiles: ["mail"]）。実 API は /mail/* プロキシ。
+MAIL_APP_URL = os.environ.get("MAIL_APP_URL", "http://mail-app:8025/invoke")
 
 # ノートブック。実 API は /notebook/* プロキシ（旧 /procuretech-hearing/* はエイリアス）。
 NOTEBOOK_APP_URL = (
@@ -1062,6 +1065,32 @@ BUDGET_SEED: dict[str, Any] = {
     "status": "published",
 }
 
+# メール（共通アプリ）。UI は専用ページ /mail。未起動時は /health 失敗で一覧非表示。
+MAIL_SEED: dict[str, Any] = {
+    "exAppId": "mail",
+    "teamId": COMMON_TEAM_ID,
+    "exAppName": "メール",
+    "endpoint": (
+        MAIL_APP_URL
+        if MAIL_APP_URL.endswith("/invoke")
+        else MAIL_APP_URL.rstrip("/") + "/invoke"
+    ),
+    "apiKey": RAG_API_KEY,
+    "config": "",
+    "placeholder": "",
+    "description": "IMAP でメールを読み、SMTP で送ります。右側のチャットが要約、翻訳、返信案を手伝います。",
+    "howToUse": (
+        "## 使い方\n\n"
+        "- 専用ページ「メール」で、自分の IMAP / SMTP アカウントを登録します。\n"
+        "- 左がフォルダ、中央が一覧と本文、右がチャットです。\n"
+        "- 「要約する」「日本語に翻訳」「返信案を書く」から頼めます。返信案は作成画面へ渡せます。\n"
+        "- パスワードは暗号化して保存し、画面と監査ログには出しません。\n"
+        "- 有効化: `docker compose --profile mail up -d` または `COMPOSE_PROFILES=mail`。\n"
+    ),
+    "copyable": False,
+    "status": "published",
+}
+
 WORLDMONITOR_SEED: dict[str, Any] = {
     "exAppId": "worldmonitor",
     "teamId": COMMON_TEAM_ID,
@@ -1241,6 +1270,7 @@ EXAPP_SEEDS = [
     BROWSER_SEED,
     SENGOKU_SEED,
     BUDGET_SEED,
+    MAIL_SEED,
     WORLDMONITOR_SEED,
     OFFICE_WORD_SEED,
     OFFICE_EXCEL_SEED,
@@ -4613,6 +4643,7 @@ def _official_service_endpoints() -> list[tuple[str, str]]:
         ("browser", _as_invoke_url(BROWSER_APP_URL)),
         ("sengoku", _as_invoke_url(SENGOKU_APP_URL)),
         ("budget", _as_invoke_url(BUDGET_APP_URL)),
+        ("mail", _as_invoke_url(MAIL_APP_URL)),
         ("worldmonitor", f"{WORLDMONITOR_UPSTREAM}/invoke"),
         ("office-word", f"{OFFICE_UPSTREAM}/invoke"),
         ("office-excel", f"{OFFICE_UPSTREAM}/invoke"),
@@ -7902,13 +7933,57 @@ async def browser_config(request: Request) -> JSONResponse:
     return proxied
 
 
+def _browser_open_body(raw: Any) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        return {}
+    url = raw.get("url")
+    if not isinstance(url, str):
+        return {}
+    text = url.strip()
+    if not text or len(text) > 2000 or any(ch.isspace() for ch in text):
+        return {}
+    if not (text.startswith("https://") or text.startswith("http://")):
+        return {}
+    return {"url": text}
+
+
 @app.post("/browser/sessions")
 async def browser_create_session(request: Request) -> JSONResponse:
     err, headers = _browser_headers(request)
     if err:
         return err
+    try:
+        incoming = await request.json()
+    except Exception:
+        incoming = None
     return await _proxy_browser(
-        "POST", _browser_app_url("/sessions"), headers, {}, timeout=60
+        "POST",
+        _browser_app_url("/sessions"),
+        headers,
+        _browser_open_body(incoming),
+        timeout=60,
+    )
+
+
+@app.post("/browser/sessions/{session_id}/open")
+async def browser_open_url(session_id: str, request: Request) -> JSONResponse:
+    err, headers = _browser_headers(request)
+    if err:
+        return err
+    if not _BROWSER_ID.match(session_id):
+        return JSONResponse(status_code=404, content={"error": "ブラウザセッションが見つかりません"})
+    try:
+        incoming = await request.json()
+    except Exception:
+        incoming = None
+    body = _browser_open_body(incoming)
+    if not body:
+        return JSONResponse(status_code=400, content={"error": "開けるアドレスではありません"})
+    return await _proxy_browser(
+        "POST",
+        _browser_app_url(f"/sessions/{quote(session_id)}/open"),
+        headers,
+        body,
     )
 
 
@@ -13267,3 +13342,271 @@ async def ledger_root(request: Request) -> Response:
 @app.api_route("/ledger/{path:path}", methods=["GET", "POST", "PATCH", "PUT", "DELETE"])
 async def ledger_proxy(path: str, request: Request) -> Response:
     return await _proxy_ledger(request, "/" + path.lstrip("/"))
+
+
+# ---------------------------------------------------------------------------
+# メール専用ページ(/mail)。パスワード、件名、本文は監査に残さない。
+# 送信の成否では To / Cc / Bcc を残す。
+# ---------------------------------------------------------------------------
+def _mail_base() -> str:
+    raw = MAIL_APP_URL
+    if raw.endswith("/invoke"):
+        raw = raw[: -len("/invoke")]
+    return raw.rstrip("/")
+
+
+def _mail_model_id() -> str:
+    chosen = (os.environ.get("MAIL_MODEL") or "").strip()
+    return chosen or (os.environ.get("DEFAULT_MODEL") or "qwen2.5:7b").strip()
+
+
+def _mail_headers(request: Request) -> tuple[JSONResponse | None, dict[str, str], str]:
+    claims = _claims_from_request(request)
+    user_id = _user_id(claims)
+    if not user_id:
+        return JSONResponse(status_code=401, content={"error": "認証が必要です"}), {}, ""
+    tenant_id = _active_tenant_id(user_id, claims)
+    groups_str = ",".join(claims.get("groups") or [])
+    team_ids = _user_team_ids_str(user_id)
+    headers = {
+        "x-api-key": RAG_API_KEY,
+        "x-user-id": user_id,
+        "x-user-groups": groups_str,
+        "x-user-tags": team_ids,
+        "x-scope": tenant_id,
+        **intauth.signed_headers(user_id, groups_str, tenant_id, team_ids),
+    }
+    return None, headers, tenant_id
+
+
+def _mail_json(body: bytes) -> dict[str, Any]:
+    if not body:
+        return {}
+    try:
+        data = json.loads(body)
+    except json.JSONDecodeError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _mail_addresses(value: Any) -> str:
+    if isinstance(value, str):
+        items = [part.strip() for part in value.replace(";", ",").split(",")]
+    elif isinstance(value, list):
+        items = [str(part).strip() for part in value]
+    else:
+        items = []
+    clean = [item[:320] for item in items if item]
+    return ", ".join(clean)
+
+
+def _mail_recipients(data: dict[str, Any]) -> str:
+    return (
+        f"To: {_mail_addresses(data.get('to'))}\n"
+        f"Cc: {_mail_addresses(data.get('cc'))}\n"
+        f"Bcc: {_mail_addresses(data.get('bcc'))}"
+    )
+
+
+def _mail_action(method: str, suffix: str) -> str:
+    if method == "POST" and suffix == "/accounts":
+        return "mail.account.create"
+    if method == "DELETE" and suffix.count("/") == 2 and suffix.startswith("/accounts/"):
+        return "mail.account.delete"
+    if method == "POST" and suffix.endswith("/send") and "/accounts/" in suffix:
+        return "mail.send"
+    return ""
+
+
+def _mail_audit(request: Request, action: str, status: int, detail: str) -> None:
+    try:
+        audit.record(
+            request,
+            action=action,
+            usecase="/mail",
+            exAppId="mail",
+            status=status,
+            input_text=detail,
+        )
+    except Exception:  # noqa: BLE001
+        print("[mail] 監査ログの記録に失敗")
+
+
+def _mail_model_denied(claims: dict[str, Any]) -> str | None:
+    model_id = _mail_model_id()
+    tenant_id = _active_tenant_id(_user_id(claims), claims)
+    if policy.is_model_allowed(
+        _user_scope_ids(claims), _is_system_admin(claims), model_id, tenant_id
+    ):
+        return None
+    return f"モデル「{model_id}」の利用は許可されていません（管理者にお問い合わせください）。"
+
+
+def _mail_send_account_id(suffix: str) -> str:
+    parts = [part for part in suffix.split("/") if part]
+    if len(parts) != 3 or parts[0] != "accounts" or parts[2] != "send":
+        return ""
+    account_id = parts[1]
+    if not re.fullmatch(r"[0-9a-fA-F-]{36}", account_id):
+        return ""
+    return account_id
+
+
+async def _mail_prepare_attachments(
+    request: Request,
+    headers: dict[str, str],
+    suffix: str,
+    data: dict[str, Any],
+    body: bytes,
+) -> tuple[dict[str, Any], bytes] | JSONResponse:
+    """アップロード済みのキーを、アカウント設定に従って添付か本文リンクにする。"""
+    if not data.get("attachments"):
+        return data, body
+    account_id = _mail_send_account_id(suffix)
+    if not account_id:
+        return JSONResponse(status_code=400, content={"error": "アカウントの指定が不正です"})
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            res = await client.get(f"{_mail_base()}/accounts", headers=headers)
+    except httpx.HTTPError:
+        return JSONResponse(status_code=503, content={"error": "添付の設定を確認できませんでした"})
+    if res.status_code != 200:
+        return JSONResponse(status_code=503, content={"error": "添付の設定を確認できませんでした"})
+    accounts = _mail_json(res.content).get("accounts")
+    mode = ""
+    if isinstance(accounts, list):
+        for item in accounts:
+            if isinstance(item, dict) and item.get("id") == account_id:
+                mode = str(item.get("attachmentMode") or "file")
+                break
+    if not mode:
+        return JSONResponse(status_code=404, content={"error": "アカウントが見つかりません"})
+    user_id = headers.get("x-user-id") or ""
+    expiry = min(mail_attach.link_ttl(), 7 * 24 * 3600)
+
+    def share(name: str, blob: bytes) -> str:
+        if not objstore.is_configured():
+            raise ValueError("ダウンロード用の署名付きURLを作れませんでした")
+        url, _key = objstore.put_and_presign(
+            blob,
+            filename=name,
+            content_type=_guess_media_type(name) or None,
+            user_id=user_id,
+            expiry=expiry,
+        )
+        if not url:
+            raise ValueError("ダウンロード用の署名付きURLを作れませんでした")
+        return url
+
+    try:
+        prepared = mail_attach.prepare_send(
+            data,
+            mode=mode,
+            files_dir=FILES_DIR,
+            share=share,
+        )
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"error": str(exc)})
+    return prepared, json.dumps(prepared, ensure_ascii=False).encode("utf-8")
+
+
+async def _proxy_mail(request: Request, suffix: str) -> Response:
+    err, headers, tenant_id = _mail_headers(request)
+    if err:
+        return err
+    body = await request.body()
+    data = _mail_json(body)
+    action = _mail_action(request.method, suffix)
+    claims = _claims_from_request(request)
+    if request.method == "POST" and suffix.endswith("/chat"):
+        denied = _mail_model_denied(claims)
+        if denied:
+            return JSONResponse(status_code=403, content={"error": denied})
+        messages = data.get("messages") if isinstance(data.get("messages"), list) else []
+        user_text = ""
+        for item in reversed(messages):
+            if isinstance(item, dict) and item.get("role") == "user":
+                user_text = str(item.get("content") or "")
+                break
+        draft = data.get("draft") if isinstance(data.get("draft"), dict) else {}
+        draft_text = "\n".join(
+            str(draft.get(key) or "") for key in ("to", "cc", "subject", "body")
+        )
+        blocked, reason = ngwords.check(f"{user_text}\n{draft_text}", tenant_id)
+        if blocked:
+            _mail_audit(request, "input.blocked", 403, user_text)
+            return JSONResponse(
+                status_code=403,
+                content={"error": reason or "入力に使用できない語句が含まれています。"},
+            )
+    if action == "mail.send":
+        recipients = _mail_recipients(data)
+        prepared = await _mail_prepare_attachments(request, headers, suffix, data, body)
+        if isinstance(prepared, JSONResponse):
+            _mail_audit(request, action, prepared.status_code, recipients)
+            return prepared
+        data, body = prepared
+        blocked, reason = ngwords.check(
+            f"{data.get('subject') or ''}\n{data.get('body') or ''}", tenant_id
+        )
+        if blocked:
+            _mail_audit(request, "mail.send", 403, recipients)
+            return JSONResponse(
+                status_code=403,
+                content={"error": reason or "入力に使用できない語句が含まれています。"},
+            )
+    url = _mail_base() + suffix
+    if request.url.query:
+        url = f"{url}?{request.url.query}"
+    content_type = request.headers.get("content-type")
+    if content_type:
+        headers["Content-Type"] = content_type
+    try:
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            res = await client.request(request.method, url, headers=headers, content=body)
+    except httpx.HTTPError as exc:
+        if action == "mail.send":
+            _mail_audit(request, action, 503, _mail_recipients(data))
+        elif action:
+            _mail_audit(request, action, 503, "")
+        return JSONResponse(
+            status_code=503,
+            content={
+                "enabled": False,
+                "error": (
+                    "メールサービスに接続できませんでした。"
+                    "有効化するには `docker compose --profile mail up -d` "
+                    "または `COMPOSE_PROFILES=mail` を設定してください。"
+                    f"（詳細: {exc}）"
+                ),
+            },
+        )
+    if action == "mail.send":
+        _mail_audit(request, action, res.status_code, _mail_recipients(data))
+    elif action == "mail.account.create":
+        email = str(data.get("email") or "")[:320]
+        account_id = ""
+        if res.status_code < 300:
+            created = _mail_json(res.content)
+            account = created.get("account") if isinstance(created.get("account"), dict) else {}
+            account_id = str(account.get("id") or "")
+        _mail_audit(request, action, res.status_code, f"id={account_id} email={email}")
+    elif action == "mail.account.delete":
+        account_id = suffix.rsplit("/", 1)[-1]
+        _mail_audit(request, action, res.status_code, f"id={account_id}")
+    media = (res.headers.get("content-type") or "application/json").split(";")[0]
+    response = Response(content=res.content, status_code=res.status_code, media_type=media)
+    disposition = res.headers.get("content-disposition")
+    if disposition:
+        response.headers["Content-Disposition"] = disposition
+    return response
+
+
+@app.api_route("/mail", methods=["GET", "POST", "PATCH", "PUT", "DELETE"])
+async def mail_root(request: Request) -> Response:
+    return await _proxy_mail(request, "")
+
+
+@app.api_route("/mail/{path:path}", methods=["GET", "POST", "PATCH", "PUT", "DELETE"])
+async def mail_proxy(path: str, request: Request) -> Response:
+    return await _proxy_mail(request, "/" + path.lstrip("/"))

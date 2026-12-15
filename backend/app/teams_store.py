@@ -247,6 +247,7 @@ OFFICIAL_CATALOG_EXAPP_IDS = (
     "tasklog",
     "worldmonitor",
     "budget",
+    "mail",
 )
 DEFAULT_RECOMMENDED_EXAPP_IDS = OFFICIAL_CATALOG_EXAPP_IDS
 # 本体に同梱。外部マイクロサービスや画像生成サーバの起動は見ない。
@@ -267,6 +268,7 @@ RECOMMENDED_BACKFILL_IDS = (
     "worldmonitor",
     "budget",
     "ledger",
+    "mail",
     "office-word",
     "office-excel",
     "office-powerpoint",

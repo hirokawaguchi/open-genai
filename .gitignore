@@ -78,6 +78,7 @@ deletion-report-*.txt
 !/docs/procuretech-hearing.md
 !/docs/ssh.md
 !/docs/browser.md
+!/docs/mail.md
 !/docs/ledger.md
 !/docs/lms.md
 !/docs/tasklog.md

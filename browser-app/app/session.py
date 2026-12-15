@@ -17,6 +17,7 @@ import signal
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import audio, downloads
 
@@ -66,7 +67,22 @@ def screen_size() -> tuple[int, int]:
     return max(800, min(width, 1920)), max(600, min(height, 1200))
 
 
-def _chromium_args(profile: Path, width: int, height: int) -> list[str]:
+def browser_url(raw: str) -> str:
+    """メールなどから開くアドレス。http と https だけを受け付ける。"""
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    if len(text) > 2000 or any(ch.isspace() for ch in text):
+        raise BrowserStartError("開けるアドレスではありません")
+    parts = urlsplit(text)
+    if parts.scheme not in {"http", "https"} or not parts.hostname:
+        raise BrowserStartError("開けるアドレスではありません")
+    if parts.username or parts.password:
+        raise BrowserStartError("開けるアドレスではありません")
+    return text
+
+
+def _chromium_args(profile: Path, width: int, height: int, start_url: str = "") -> list[str]:
     binary = os.environ.get("BROWSER_CHROMIUM_BIN", "chromium")
     return [
         binary,
@@ -92,7 +108,7 @@ def _chromium_args(profile: Path, width: int, height: int) -> list[str]:
         "--accept-lang=ja-JP,ja",
         f"--disk-cache-size={DISK_CACHE_BYTES}",
         "--password-store=basic",
-        "about:blank",
+        start_url or "about:blank",
     ]
 
 
@@ -183,6 +199,7 @@ class BrowserSession:
     reason: str = ""
     stopped: asyncio.Event = field(default_factory=asyncio.Event)
     procs: list[asyncio.subprocess.Process] = field(default_factory=list)
+    start_url: str = ""
     _killed: bool = False
 
     def touch(self) -> None:
@@ -356,7 +373,10 @@ async def _start_processes(sess: BrowserSession) -> None:
     )
     sess.procs.append(vnc)
     await _wait_port(sess.vnc_port, vnc, "画面転送を起動できませんでした")
-    chrome = await _spawn(_chromium_args(sess.chrome_home, sess.width, sess.height), env)
+    chrome = await _spawn(
+        _chromium_args(sess.chrome_home, sess.width, sess.height, sess.start_url),
+        env,
+    )
     sess.procs.append(chrome)
     await asyncio.sleep(1.2)
     if chrome.returncode is not None:
@@ -379,8 +399,48 @@ async def _guard(sess: BrowserSession) -> None:
             return
 
 
-async def open_session(user_id: str) -> BrowserSession:
+async def open_url(session_id: str, user_id: str, raw: str) -> bool:
+    """開いている Chromium に、指定したページを開かせる。"""
+    target = browser_url(raw)
+    if not target:
+        raise BrowserStartError("開けるアドレスではありません")
+    async with _lock:
+        sess = _sessions.get(session_id)
+        if (
+            sess is None
+            or sess.user_id != user_id
+            or sess.stopped.is_set()
+            or sess.chrome_home is None
+            or not sess.env
+        ):
+            return False
+        env = dict(sess.env)
+        home = sess.chrome_home
+    binary = os.environ.get("BROWSER_CHROMIUM_BIN", "chromium")
+    proc = await _spawn(
+        [
+            binary,
+            f"--user-data-dir={home / 'chrome'}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            target,
+        ],
+        env,
+    )
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=10)
+    except asyncio.TimeoutError:
+        proc.kill()
+    async with _lock:
+        current = _sessions.get(session_id)
+        if current is not None and current.user_id == user_id:
+            current.touch()
+    return True
+
+
+async def open_session(user_id: str, start_url: str = "") -> BrowserSession:
     """利用者の既存セッションは閉じてから、同じプロファイルで Chromium を開く。"""
+    page = browser_url(start_url) if (start_url or "").strip() else ""
     chrome_home = chrome_home_for(user_id)
     async with _lock:
         old = [s for s in _sessions.values() if s.user_id == user_id]
@@ -404,6 +464,7 @@ async def open_session(user_id: str) -> BrowserSession:
             height=height,
             profile=profile,
             chrome_home=chrome_home,
+            start_url=page,
         )
         _displays.add(display)
         _sessions[session_id] = sess

@@ -13,6 +13,27 @@ type ViewState = { mount: HTMLElement; win: Window } | null;
 
 let viewState: ViewState = null;
 const viewListeners = new Set<() => void>();
+let launchUrl = '';
+const launchListeners = new Set<() => void>();
+
+export const setBrowserLaunchUrl = (url: string) => {
+  launchUrl = url;
+  for (const listener of launchListeners) {
+    listener();
+  }
+};
+
+export const getBrowserLaunchUrl = (): string => launchUrl;
+
+export const subscribeBrowserLaunchUrl = (listener: () => void) => {
+  launchListeners.add(listener);
+  return () => {
+    launchListeners.delete(listener);
+  };
+};
+
+const windowPath = (url?: string) =>
+  url ? `${BROWSER_WINDOW_PATH}?url=${encodeURIComponent(url)}` : BROWSER_WINDOW_PATH;
 
 const viewSize = () => {
   const availW = window.screen.availWidth || 1280;
@@ -81,9 +102,15 @@ export const prepareViewDocument = (doc: Document): HTMLElement => {
  * 通常の新規ウィンドウ。ブラウザのアドレスバーが残るため、対応ブラウザでは使わない。
  * 渡されたウィンドウがまだ開いていれば、読み直さずに前面へ出す。
  */
-export const openBrowserWindow = (existing: Window | null): Window | null => {
+export const openBrowserWindow = (existing: Window | null, url?: string): Window | null => {
   if (existing && !existing.closed) {
     existing.focus();
+    if (url) {
+      existing.postMessage(
+        { source: 'open-genai', type: 'browser-open-url', url },
+        window.location.origin,
+      );
+    }
     return existing;
   }
   const { width, height } = viewSize();
@@ -96,7 +123,7 @@ export const openBrowserWindow = (existing: Window | null): Window | null => {
     `left=${left}`,
     `top=${top}`,
   ].join(',');
-  const opened = window.open(BROWSER_WINDOW_PATH, BROWSER_WINDOW_NAME, features);
+  const opened = window.open(windowPath(url), BROWSER_WINDOW_NAME, features);
   opened?.focus();
   return opened;
 };
@@ -105,10 +132,13 @@ export const openBrowserWindow = (existing: Window | null): Window | null => {
  * アドレスバーのないウィンドウで Chromium を開く。
  * 未対応のブラウザだけ、アドレスバー付きの新規ウィンドウに戻す。
  */
-export const openBrowserSurface = async (existing: Window | null): Promise<Window | null> => {
+export const openBrowserSurface = async (existing: Window | null, url?: string): Promise<Window | null> => {
+  if (url) {
+    setBrowserLaunchUrl(url);
+  }
   const pip = pictureInPicture();
   if (!pip) {
-    return openBrowserWindow(existing);
+    return openBrowserWindow(existing, url);
   }
   if (pip.window && !pip.window.closed) {
     pip.window.focus();

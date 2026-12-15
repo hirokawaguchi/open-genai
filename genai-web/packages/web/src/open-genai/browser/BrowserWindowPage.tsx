@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { PageTitle } from '@/components/PageTitle';
 import { Button } from '@/components/ui/dads/Button';
 import { useRegisteredAppMeta } from '@/features/exapp/hooks/useRegisteredAppMeta';
@@ -14,7 +14,13 @@ import { useBrowserSession } from './useBrowserSession';
 /**
  * 別ウィンドウの中身。Open GENAI のヘッダは出さず、Chromium だけを表示する。
  */
-export const BrowserWindowPage = () => {
+export const BrowserWindowPage = ({
+  startUrl = '',
+  embedded = false,
+}: {
+  startUrl?: string;
+  embedded?: boolean;
+}) => {
   const { documentTitle } = useRegisteredAppMeta(
     COMMON_EXAPPS_TEAM_ID,
     BROWSER_EXAPP_ID,
@@ -23,8 +29,23 @@ export const BrowserWindowPage = () => {
   const { config, isLoading: configLoading, unavailable } = useBrowserConfig();
   const serviceUp = !unavailable && config?.enabled !== false;
   const ready = !configLoading && serviceUp;
+  const [heardUrl, setHeardUrl] = useState(() => {
+    if (startUrl || embedded) return '';
+    return new URLSearchParams(window.location.search).get('url') || '';
+  });
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      const data = event.data as { source?: string; type?: string; url?: string } | null;
+      if (data?.source === 'open-genai' && data.type === 'browser-open-url' && data.url) {
+        setHeardUrl(data.url);
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
   const { screenRef, rfbRef, sessionId, connected, connecting, sessionError, touch, openBrowser } =
-    useBrowserSession(ready);
+    useBrowserSession(ready, startUrl || heardUrl);
   const { imeRef, placeIme } = useBrowserIme(screenRef, rfbRef, connected, touch);
   const [notice, setNotice] = useState<string | null>(null);
   const showNotice = useCallback((text: string) => setNotice(text), []);
@@ -35,7 +56,7 @@ export const BrowserWindowPage = () => {
     <>
       <PageTitle title={documentTitle} />
       <div
-        className='relative h-dvh w-screen overflow-hidden bg-solid-gray-900'
+        className={`relative overflow-hidden bg-solid-gray-900 ${embedded ? 'h-full w-full' : 'h-dvh w-screen'}`}
         onPointerDown={(event) => {
           resume();
           placeIme(event);
