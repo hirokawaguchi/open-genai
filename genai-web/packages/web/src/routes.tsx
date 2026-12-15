@@ -29,6 +29,7 @@ import { UserMgmtPage } from '@/open-genai/admin-usermgmt/UserMgmtPage';
 import { BrowserPage } from '@/open-genai/browser/BrowserPage';
 import { BrowserWindowPage } from '@/open-genai/browser/BrowserWindowPage';
 import { BudgetPage } from '@/open-genai/budget/BudgetPage';
+import { MailPage } from '@/open-genai/mail/MailPage';
 import { ChoseiEditPage } from '@/open-genai/chosei/ChoseiEditPage';
 import { ChoseiEventPage } from '@/open-genai/chosei/ChoseiEventPage';
 import { ChoseiPage } from '@/open-genai/chosei/ChoseiPage';
@@ -190,6 +191,9 @@ export const createRoutes = (): RouteObject[] => {
     // 自治体予算（Compose profiles: ["budget"]）。
     { path: 'budget', element: <BudgetPage /> },
     { path: 'apps/:teamId/budget', element: <Navigate to='/budget' replace /> },
+    // メール（Compose profiles: ["mail"]）。
+    { path: 'mail', element: <MailPage /> },
+    { path: 'apps/:teamId/mail', element: <Navigate to='/mail' replace /> },
     { path: 'ledger', element: <LedgerHomePage /> },
     { path: 'ledger/rows/:rowId', element: <LedgerRowPage /> },
     { path: 'ledger/:ledgerId/access', element: <LedgerAccessPage /> },

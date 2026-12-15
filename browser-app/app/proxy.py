@@ -105,11 +105,22 @@ async def _relay(
     await asyncio.gather(_pipe(left_r, right_w), _pipe(right_r, left_w))
 
 
+_DENY_TEXT = {
+    "port": "このブラウザは、公開されている 80 番と 443 番以外を開きません。",
+    "private-ip": "このブラウザは、localhost や内部のアドレスを開きません。",
+    "empty-host": "接続先を確認できませんでした。",
+    "dns": "接続先を確認できませんでした。",
+    "bad-request": "接続先を確認できませんでした。",
+    "timeout": "接続がタイムアウトしました。",
+    "connect": "接続先に届きませんでした。",
+}
+
+
 async def _deny(writer: asyncio.StreamWriter, status: int, reason: str) -> None:
-    body = reason.encode("ascii", errors="replace")
+    body = _DENY_TEXT.get(reason, "このページは開けません。").encode("utf-8")
     head = (
         f"HTTP/1.1 {status} Forbidden\r\n"
-        "Content-Type: text/plain\r\n"
+        "Content-Type: text/plain; charset=utf-8\r\n"
         f"Content-Length: {len(body)}\r\n"
         "Connection: close\r\n\r\n"
     ).encode("ascii")

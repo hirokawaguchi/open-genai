@@ -106,6 +106,10 @@ services:
       - FIRECRAWL_TOKEN=${FIRECRAWL_TOKEN:-}
       # 自治体予算（profiles: ["budget"]。未起動時は専用ページが案内を表示）
       - BUDGET_APP_URL=${BUDGET_APP_URL:-http://budget-app:8022/invoke}
+      # メール（profiles: ["mail"]。未起動時は専用ページが案内を表示）
+      - MAIL_APP_URL=${MAIL_APP_URL:-http://mail-app:8025/invoke}
+      - MAIL_MODEL=${MAIL_MODEL:-${DEFAULT_MODEL:-qwen2.5:7b}}
+      - MAIL_LINK_TTL=${MAIL_LINK_TTL:-604800}
       # 台帳（profiles: ["ledger"]。未起動時は専用ページが案内を表示）
       - LEDGER_APP_URL=${LEDGER_APP_URL:-http://ledger-app:8023/invoke}
       # Web SSH（profiles: ["ssh"]。未起動時は専用ページが案内を表示）
@@ -915,6 +919,39 @@ services:
       - "${BUDGET_PORT:-8022}:8022"
     restart: unless-stopped
 
+  # 任意: メール（IMAP / SMTP と右側チャット）
+  # (`docker compose --profile mail up -d` または COMPOSE_PROFILES=mail)
+  # ホストポートは公開しない。backend からのみ到達する。
+  mail-app:
+    profiles: ["mail"]
+    build: ./mail-app
+    container_name: open-genai-mail-app
+    environment:
+      - RAG_API_KEY=${RAG_API_KEY:-local-rag-key}
+      - INTERNAL_SIGNING_SECRET=${INTERNAL_SIGNING_SECRET:-dev-internal-secret-change-me}
+      - MAIL_SECRET=${MAIL_SECRET:-}
+      - MAIL_DB_PATH=/data/mail.db
+      - MAIL_KEY_PATH=/data/mail.key
+      - MAIL_ALLOW_PRIVATE=${MAIL_ALLOW_PRIVATE:-0}
+      - MAIL_CA_FILE=${MAIL_CA_FILE:-}
+      - MAIL_SEND_PER_HOUR=${MAIL_SEND_PER_HOUR:-30}
+      - MAIL_MODEL=${MAIL_MODEL:-${DEFAULT_MODEL:-qwen2.5:7b}}
+      - DEFAULT_MODEL=${DEFAULT_MODEL:-qwen2.5:7b}
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      - OPENAI_BASE_URL=${OPENAI_BASE_URL:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-ollama}
+    volumes:
+      - mail_app_data:/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8025/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+
   # 任意: Web SSH (`docker compose --profile ssh up -d` または COMPOSE_PROFILES=ssh)
   # 庁内は backend → 本サービス。ホストポートは公開しない。
   ssh-app:
@@ -1082,6 +1119,7 @@ volumes:
   # ノートブック用。既存環境のボリューム名を維持する。
   procuretech_hearing_app_data:
   ssh_app_data:
+  mail_app_data:
   sengoku_app_data:
   browser_app_data:
   # 旧・二週間の仕事の台帳。コンテナは起動しない。消すときはこのボリュームも明示して消す。

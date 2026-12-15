@@ -15,7 +15,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import FastAPI, Header, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Header, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response
 
 from . import intauth, proxy, session
@@ -123,6 +123,44 @@ def _session_payload(item: session.BrowserSession) -> dict[str, Any]:
 
 @app.post("/sessions")
 async def create_session(
+    request: Request,
+    x_api_key: str | None = Header(default=None),
+    x_user_id: str | None = Header(default=None),
+    x_user_groups: str | None = Header(default=None),
+    x_scope: str | None = Header(default=None),
+    x_user_ts: str | None = Header(default=None),
+    x_user_sig: str | None = Header(default=None),
+    x_user_tags: str | None = Header(default=None),
+) -> JSONResponse:
+    err, user_id = _verify_internal(
+        x_api_key, x_user_id, x_user_groups, x_scope, x_user_ts, x_user_sig, x_user_tags
+    )
+    if err:
+        return err
+    page = ""
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    if isinstance(body, dict) and isinstance(body.get("url"), str):
+        page = body["url"]
+    try:
+        page = session.browser_url(page) if page.strip() else ""
+    except session.BrowserStartError as exc:
+        return JSONResponse(status_code=400, content={"error": str(exc)})
+    try:
+        item = await session.open_session(user_id, page)
+    except session.SessionLimitError as exc:
+        return JSONResponse(status_code=429, content={"error": str(exc)})
+    except session.BrowserStartError as exc:
+        return JSONResponse(status_code=503, content={"error": str(exc)})
+    return JSONResponse({"session": _session_payload(item)})
+
+
+@app.post("/sessions/{session_id}/open")
+async def open_session_url(
+    session_id: str,
+    request: Request,
     x_api_key: str | None = Header(default=None),
     x_user_id: str | None = Header(default=None),
     x_user_groups: str | None = Header(default=None),
@@ -137,12 +175,19 @@ async def create_session(
     if err:
         return err
     try:
-        item = await session.open_session(user_id)
-    except session.SessionLimitError as exc:
-        return JSONResponse(status_code=429, content={"error": str(exc)})
+        body = await request.json()
+    except Exception:
+        body = None
+    raw = body.get("url") if isinstance(body, dict) else ""
+    if not isinstance(raw, str):
+        raw = ""
+    try:
+        opened = await session.open_url(session_id, user_id, raw)
     except session.BrowserStartError as exc:
-        return JSONResponse(status_code=503, content={"error": str(exc)})
-    return JSONResponse({"session": _session_payload(item)})
+        return JSONResponse(status_code=400, content={"error": str(exc)})
+    if not opened:
+        return JSONResponse(status_code=404, content={"error": "ブラウザセッションが見つかりません"})
+    return JSONResponse({"ok": True})
 
 
 @app.post("/sessions/{session_id}/touch")

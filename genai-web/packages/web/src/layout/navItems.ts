@@ -10,6 +10,7 @@ import { useOfficialAppRuntime } from '@/open-genai/official-apps/useOfficialApp
 import {
   useBrowserAvailable,
   useBudgetAvailable,
+  useMailAvailable,
   useDoccheckAvailable,
   useLedgerAvailable,
   useLmsAvailable,
@@ -125,6 +126,12 @@ export const BUDGET_PATH = '/budget';
 /** 自治体予算 exApp の識別子（専用ページへ振り替える対象） */
 export const BUDGET_EXAPP_ID = 'budget';
 
+/** メールは汎用 exApp フォームではなく専用ページで提供する */
+export const MAIL_PATH = '/mail';
+
+/** メール exApp の識別子（専用ページへ振り替える対象） */
+export const MAIL_EXAPP_ID = 'mail';
+
 /** 戦国国取り（お遊び）は汎用 exApp フォームではなく専用ページで提供する */
 export const SENGOKU_PATH = '/sengoku';
 
@@ -200,6 +207,7 @@ export const useRecommendedNavItems = (): NavLinkItem[] => {
   const browserAvailable = useBrowserAvailable();
   const sengokuAvailable = useSengokuAvailable();
   const budgetAvailable = useBudgetAvailable();
+  const mailAvailable = useMailAvailable();
   const officeAvailable = useOfficeAvailable();
   const worldmonitorAvailable = useWorldmonitorAvailable();
   const nishukanAvailable = useNishukanAvailable();
@@ -447,6 +455,17 @@ export const useRecommendedNavItems = (): NavLinkItem[] => {
       });
     }
 
+    if (mailAvailable && listed(MAIL_EXAPP_ID)) {
+      items.push({
+        label: nameOf(MAIL_EXAPP_ID, 'メール'),
+        to: MAIL_PATH,
+        description: descOf(
+          MAIL_EXAPP_ID,
+          'IMAP でメールを読み、SMTP で送ります。右側のチャットが要約、翻訳、返信案を手伝います。',
+        ),
+      });
+    }
+
     if (sengokuAvailable && listed(SENGOKU_EXAPP_ID)) {
       items.push({
         label: nameOf(SENGOKU_EXAPP_ID, '戦国国取り'),
@@ -509,6 +528,7 @@ export const useRecommendedNavItems = (): NavLinkItem[] => {
     browserAvailable,
     sengokuAvailable,
     budgetAvailable,
+    mailAvailable,
     officeAvailable,
     worldmonitorAvailable,
     nishukanAvailable,
@@ -578,6 +598,9 @@ export const pinnedAppHref = (item: PinnedAppItem): string => {
   }
   if (item.app.value === BUDGET_EXAPP_ID) {
     return BUDGET_PATH;
+  }
+  if (item.app.value === MAIL_EXAPP_ID) {
+    return MAIL_PATH;
   }
   if (item.app.value === WORLDMONITOR_EXAPP_ID) {
     return WORLDMONITOR_PATH;

@@ -55,6 +55,8 @@ export const useSengokuAvailable = (): boolean => useOptionalAppAvailable('sengo
 
 export const useBudgetAvailable = (): boolean => useOptionalAppAvailable('budget/config');
 
+export const useMailAvailable = (): boolean => useOptionalAppAvailable('mail/config');
+
 export const useWorldmonitorAvailable = (): boolean =>
   useOptionalAppAvailable('worldmonitor/config');
 

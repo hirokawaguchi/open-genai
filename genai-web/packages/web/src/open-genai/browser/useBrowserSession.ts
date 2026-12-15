@@ -13,7 +13,7 @@ type ScreenSocket = WebSocket | HttpBrowserSocket;
 const SOCKET_OPEN_MS = 4000;
 
 /** サーバ上の Chromium へ接続し、画面の要素へ noVNC を載せる。 */
-export const useBrowserSession = (autoStart: boolean) => {
+export const useBrowserSession = (autoStart: boolean, startUrl = '') => {
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [connected, setConnected] = useState(false);
   const [connecting, setConnecting] = useState(false);
@@ -26,6 +26,9 @@ export const useBrowserSession = (autoStart: boolean) => {
   const closingRef = useRef(false);
   const lastTouchRef = useRef(0);
   const runRef = useRef(0);
+  const startUrlRef = useRef(startUrl);
+  const sentUrlRef = useRef('');
+  startUrlRef.current = startUrl;
 
   const touch = useCallback(() => {
     const id = sessionIdRef.current;
@@ -86,10 +89,16 @@ export const useBrowserSession = (autoStart: boolean) => {
       return;
     }
     let created: BrowserSessionInfo;
+    const initial = startUrlRef.current.trim();
+    sentUrlRef.current = initial;
     try {
-      const res = await teamApi.post<{ session: BrowserSessionInfo }>('browser/sessions', {});
+      const res = await teamApi.post<{ session: BrowserSessionInfo }>(
+        'browser/sessions',
+        initial ? { url: initial } : {},
+      );
       created = res.data.session;
     } catch (e) {
+      sentUrlRef.current = '';
       if (stale()) {
         return;
       }
@@ -213,6 +222,18 @@ export const useBrowserSession = (autoStart: boolean) => {
       }
     }, SOCKET_OPEN_MS);
   }, [disconnect, touch]);
+
+  useEffect(() => {
+    const id = sessionId;
+    const next = startUrl.trim();
+    if (!id || !next || next === sentUrlRef.current) {
+      return;
+    }
+    sentUrlRef.current = next;
+    void teamApi
+      .post(`browser/sessions/${encodeURIComponent(id)}/open`, { url: next })
+      .catch(() => undefined);
+  }, [sessionId, startUrl]);
 
   useEffect(() => {
     if (!autoStart) {
