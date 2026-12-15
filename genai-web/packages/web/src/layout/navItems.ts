@@ -11,6 +11,7 @@ import {
   useBrowserAvailable,
   useBudgetAvailable,
   useMailAvailable,
+  useTalkAvailable,
   useDoccheckAvailable,
   useLedgerAvailable,
   useLmsAvailable,
@@ -132,6 +133,12 @@ export const MAIL_PATH = '/mail';
 /** メール exApp の識別子（専用ページへ振り替える対象） */
 export const MAIL_EXAPP_ID = 'mail';
 
+/** トークは汎用 exApp フォームではなく専用ページで提供する */
+export const TALK_PATH = '/talk';
+
+/** トーク exApp の識別子（専用ページへ振り替える対象） */
+export const TALK_EXAPP_ID = 'talk';
+
 /** 戦国国取り（お遊び）は汎用 exApp フォームではなく専用ページで提供する */
 export const SENGOKU_PATH = '/sengoku';
 
@@ -208,6 +215,7 @@ export const useRecommendedNavItems = (): NavLinkItem[] => {
   const sengokuAvailable = useSengokuAvailable();
   const budgetAvailable = useBudgetAvailable();
   const mailAvailable = useMailAvailable();
+  const talkAvailable = useTalkAvailable();
   const officeAvailable = useOfficeAvailable();
   const worldmonitorAvailable = useWorldmonitorAvailable();
   const nishukanAvailable = useNishukanAvailable();
@@ -320,7 +328,7 @@ export const useRecommendedNavItems = (): NavLinkItem[] => {
         to: LEDGER_PATH,
         description: descOf(
           LEDGER_EXAPP_ID,
-          '棟とチームで分ける台帳。項目の追加と、追加項目からの提案ができます。',
+          '項目の追加と、追加項目からの提案ができます。',
         ),
       });
     }
@@ -466,6 +474,17 @@ export const useRecommendedNavItems = (): NavLinkItem[] => {
       });
     }
 
+    if (talkAvailable && listed(TALK_EXAPP_ID)) {
+      items.push({
+        label: nameOf(TALK_EXAPP_ID, 'トーク'),
+        to: TALK_PATH,
+        description: descOf(
+          TALK_EXAPP_ID,
+          '部屋を作り、発言とスタンプを残します。エージェントへの指示で日程調整、台帳、課題、ノートを提案できます。',
+        ),
+      });
+    }
+
     if (sengokuAvailable && listed(SENGOKU_EXAPP_ID)) {
       items.push({
         label: nameOf(SENGOKU_EXAPP_ID, '戦国国取り'),
@@ -529,6 +548,7 @@ export const useRecommendedNavItems = (): NavLinkItem[] => {
     sengokuAvailable,
     budgetAvailable,
     mailAvailable,
+    talkAvailable,
     officeAvailable,
     worldmonitorAvailable,
     nishukanAvailable,
@@ -601,6 +621,9 @@ export const pinnedAppHref = (item: PinnedAppItem): string => {
   }
   if (item.app.value === MAIL_EXAPP_ID) {
     return MAIL_PATH;
+  }
+  if (item.app.value === TALK_EXAPP_ID) {
+    return TALK_PATH;
   }
   if (item.app.value === WORLDMONITOR_EXAPP_ID) {
     return WORLDMONITOR_PATH;

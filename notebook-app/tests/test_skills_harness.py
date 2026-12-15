@@ -839,3 +839,66 @@ def test_simple_agent_stops_after_twelve_rounds(tmp_path, monkeypatch):
     )
     assert calls["n"] == harness.MAX_TOOL_ROUNDS
     assert answer == "調べたところまでで一度区切ります。"
+
+
+def test_agent_tool_view_uses_connected_mcps_except_web_search() -> None:
+    view = tools.agent_tool_view(
+        [
+            {
+                "connected": True,
+                "catalog_id": "firecrawl",
+                "name": "Web検索",
+                "builtin": True,
+                "tools": ["firecrawl_search"],
+                "prompt": "検索する",
+            },
+            {
+                "connected": False,
+                "catalog_id": "weather",
+                "name": "天気",
+                "builtin": True,
+                "tools": ["get_weather"],
+                "prompt": "天気",
+            },
+            {
+                "connected": True,
+                "catalog_id": "clock",
+                "name": "時刻",
+                "builtin": True,
+                "tools": ["get_current_time"],
+                "prompt": "今を聞くとき",
+            },
+            {
+                "connected": True,
+                "catalog_id": "",
+                "name": "法令検索",
+                "builtin": False,
+                "tools": ["search_law"],
+                "prompt": "法令を調べるとき",
+                "tool_specs": [
+                    {
+                        "name": "search_law",
+                        "description": "法令を探す",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"query": {"type": "string"}},
+                        },
+                    },
+                    {
+                        "name": "search_sources",
+                        "description": "ノートの資料",
+                        "parameters": {"type": "object", "properties": {}},
+                    },
+                ],
+            },
+        ]
+    )
+    names = [item["function"]["name"] for item in view["tools"]]
+    assert view["firecrawl"] is True
+    assert "firecrawl_search" not in names
+    assert "get_weather" not in names
+    assert "get_current_time" in names
+    assert "search_law" in names
+    assert "search_sources" not in names
+    assert "法令検索" in view["notes"]
+    assert "天気" not in view["notes"]

@@ -137,6 +137,9 @@ services:
       - MAIL_APP_URL=${MAIL_APP_URL:-http://mail-app:8025/invoke}
       - MAIL_MODEL=${MAIL_MODEL:-${DEFAULT_MODEL:-qwen2.5:7b}}
       - MAIL_LINK_TTL=${MAIL_LINK_TTL:-604800}
+      # トーク（profiles: ["talk"]。未起動時は専用ページが案内を表示）
+      - TALK_APP_URL=${TALK_APP_URL:-http://talk-app:8026/invoke}
+      - TALK_MODEL=${TALK_MODEL:-${DEFAULT_MODEL:-qwen2.5:7b}}
       # 台帳（profiles: ["ledger"]。未起動時は専用ページが案内を表示）
       - LEDGER_APP_URL=${LEDGER_APP_URL:-http://ledger-app:8023/invoke}
       # Web SSH（profiles: ["ssh"]。未起動時は専用ページが案内を表示）
@@ -867,6 +870,29 @@ services:
       start_period: 10s
     restart: unless-stopped
 
+  # 任意: トーク（`COMPOSE_PROFILES=talk` または `--profile talk`）
+  # ホストポートは公開しない。
+  talk-app:
+    profiles: ["talk"]
+    build: ./talk-app
+    container_name: open-genai-talk-app
+    environment:
+      - RAG_API_KEY=${RAG_API_KEY:-local-rag-key}
+      - INTERNAL_SIGNING_SECRET=${INTERNAL_SIGNING_SECRET:?INTERNAL_SIGNING_SECRET を設定してください}
+      - TALK_DB_PATH=/data/talk.db
+      - TALK_FILES_DIR=/data/files
+    volumes:
+      - talk_app_data:/data
+    expose:
+      - "8026"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8026/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+
   # 任意: Web SSH（`COMPOSE_PROFILES=ssh` または `--profile ssh`）
   # ホストポートは公開しない。backend からのみ到達する。
   ssh-app:
@@ -1018,6 +1044,7 @@ volumes:
   procuretech_hearing_app_data:
   ssh_app_data:
   mail_app_data:
+  talk_app_data:
   browser_app_data:
   # 旧・二週間の仕事の台帳。コンテナは起動しない。消すときはこのボリュームも明示して消す。
   nishukan_app_data:

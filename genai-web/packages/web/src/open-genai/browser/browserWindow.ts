@@ -4,6 +4,30 @@ export const BROWSER_WINDOW_PATH = '/browser/window';
 export const BROWSER_WINDOW_NAME = 'open-genai-browser';
 export const BROWSER_VIEW_ROOT_ID = 'browser-view-root';
 
+/** 遠隔ブラウザに渡してよい URL か。閉域やプライベートアドレスは渡さない。 */
+export const canOpenInAppBrowser = (url: string): boolean => {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    if (parsed.port && parsed.port !== '80' && parsed.port !== '443') return false;
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+      return false;
+    }
+    if (host === '::1' || host.startsWith('127.') || host.startsWith('10.') || host.startsWith('192.168.') || host.startsWith('169.254.')) {
+      return false;
+    }
+    const parts = host.split('.').map((part) => Number(part));
+    if (parts.length === 4 && parts.every((part) => Number.isInteger(part) && part >= 0 && part <= 255)) {
+      const second = parts[1] ?? 0;
+      if (parts[0] === 172 && second >= 16 && second <= 31) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 type PictureInPicture = {
   requestWindow: (options: { width: number; height: number }) => Promise<Window>;
   window: Window | null;
