@@ -57,6 +57,8 @@ export const useBudgetAvailable = (): boolean => useOptionalAppAvailable('budget
 
 export const useMailAvailable = (): boolean => useOptionalAppAvailable('mail/config');
 
+export const useTalkAvailable = (): boolean => useOptionalAppAvailable('talk/config');
+
 export const useWorldmonitorAvailable = (): boolean =>
   useOptionalAppAvailable('worldmonitor/config');
 

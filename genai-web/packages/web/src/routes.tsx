@@ -30,6 +30,7 @@ import { BrowserPage } from '@/open-genai/browser/BrowserPage';
 import { BrowserWindowPage } from '@/open-genai/browser/BrowserWindowPage';
 import { BudgetPage } from '@/open-genai/budget/BudgetPage';
 import { MailPage } from '@/open-genai/mail/MailPage';
+import { TalkPage } from '@/open-genai/talk/TalkPage';
 import { ChoseiEditPage } from '@/open-genai/chosei/ChoseiEditPage';
 import { ChoseiEventPage } from '@/open-genai/chosei/ChoseiEventPage';
 import { ChoseiPage } from '@/open-genai/chosei/ChoseiPage';
@@ -194,6 +195,8 @@ export const createRoutes = (): RouteObject[] => {
     // メール（Compose profiles: ["mail"]）。
     { path: 'mail', element: <MailPage /> },
     { path: 'apps/:teamId/mail', element: <Navigate to='/mail' replace /> },
+    { path: 'talk', element: <TalkPage /> },
+    { path: 'apps/:teamId/talk', element: <Navigate to='/talk' replace /> },
     { path: 'ledger', element: <LedgerHomePage /> },
     { path: 'ledger/rows/:rowId', element: <LedgerRowPage /> },
     { path: 'ledger/:ledgerId/access', element: <LedgerAccessPage /> },

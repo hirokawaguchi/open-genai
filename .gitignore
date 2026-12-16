@@ -79,6 +79,7 @@ deletion-report-*.txt
 !/docs/ssh.md
 !/docs/browser.md
 !/docs/mail.md
+!/docs/talk.md
 !/docs/ledger.md
 !/docs/lms.md
 !/docs/tasklog.md

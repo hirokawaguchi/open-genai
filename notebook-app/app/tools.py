@@ -27,6 +27,8 @@ FLOW_TOOLS = (
     "open_draft",
     "write_office_draft",
     "propose_schedule",
+    "list_chosei_events",
+    "get_chosei_event",
 )
 _CITE_NUM = re.compile(r"\[(\d+)\]")
 
@@ -96,6 +98,67 @@ def openai_tools(
         )
         seen.add(name)
     return out
+
+
+def agent_tool_view(mcps: list[dict[str, Any]]) -> dict[str, Any]:
+    """接続中の MCP を、トークのエージェントが呼べる道具にする。
+
+    Web検索（Firecrawl）はここへ入れない。トークのスイッチが外へ出すかどうかを決める。
+    ノートの資料を読む道具や、下書きを書く道具は入れない。
+    """
+    names: list[str] = []
+    extras: list[dict[str, Any]] = []
+    notes: list[str] = []
+    firecrawl = False
+    blocked = set(CORE_TOOL_NAMES) | set(FLOW_TOOLS)
+    for mcp in mcps:
+        if not isinstance(mcp, dict) or not mcp.get("connected"):
+            continue
+        if str(mcp.get("catalog_id") or "") == "firecrawl":
+            firecrawl = True
+            continue
+        title = str(mcp.get("name") or "MCP").strip() or "MCP"
+        prompt = str(mcp.get("prompt") or "").strip()
+        if prompt:
+            notes.append(f"{title}: {prompt}")
+        if mcp.get("builtin"):
+            for name in mcp.get("tools") or []:
+                text = str(name or "").strip()
+                if text and text not in names and text not in blocked:
+                    names.append(text)
+            continue
+        for spec in mcp.get("tool_specs") or []:
+            if isinstance(spec, dict) and str(spec.get("name") or "").strip() not in blocked:
+                extras.append(spec)
+    return {
+        "tools": openai_tools(names, extras),
+        "notes": "\n".join(notes),
+        "firecrawl": firecrawl,
+    }
+
+
+async def call_connected_tool(
+    user_id: str, name: str, args: dict[str, Any], *, scope: str
+) -> str:
+    """On の MCP に含まれる道具だけを実行する。"""
+    blocked = set(CORE_TOOL_NAMES) | set(FLOW_TOOLS)
+    tool_name = (name or "").strip()
+    if not tool_name or tool_name in blocked:
+        raise PermissionError("この道具は使えません")
+    mcps = [item for item in store.list_mcps(user_id) if item.get("connected")]
+    owner = next((item for item in mcps if tool_name in (item.get("tools") or [])), None)
+    if owner is None:
+        raise PermissionError("この道具は接続されていません")
+    if owner.get("builtin"):
+        return await dispatch(
+            tool_name,
+            args,
+            ToolContext(session_id="", user_id=user_id, scope=scope, remote_mcps=mcps),
+        )
+    url = str(owner.get("url") or "").strip()
+    if not url:
+        raise PermissionError("MCP の URL がありません")
+    return await mcp_knowledge.call_tool_at(url, tool_name, args)
 
 
 def allowed_from_mcps(
@@ -759,6 +822,28 @@ async def _propose_schedule(ctx: ToolContext, args: dict[str, Any]) -> str:
     )
 
 
+def _forward_headers(ctx: ToolContext) -> dict[str, str]:
+    return {
+        key: value
+        for key, value in (ctx.forward_headers or {}).items()
+        if key.lower().startswith("x-")
+    }
+
+
+async def _list_chosei_events(ctx: ToolContext, _args: dict[str, Any]) -> str:
+    events, err = await schedule.list_events(_forward_headers(ctx))
+    if err:
+        return json.dumps({"error": err}, ensure_ascii=False)
+    return json.dumps({"events": events}, ensure_ascii=False)
+
+
+async def _get_chosei_event(ctx: ToolContext, args: dict[str, Any]) -> str:
+    view, err = await schedule.read_participation(_forward_headers(ctx), args.get("eventId"))
+    if err or view is None:
+        return json.dumps({"error": err or "日程調整を読めませんでした。"}, ensure_ascii=False)
+    return json.dumps(view, ensure_ascii=False)
+
+
 async def _list_items(ctx: ToolContext, _args: dict[str, Any]) -> str:
     detail = store.get_session(ctx.session_id, ctx.user_id)
     if not detail:
@@ -930,6 +1015,8 @@ _HANDLERS: dict[str, Callable[[ToolContext, dict[str, Any]], Awaitable[str]]] = 
     "open_draft": _open_draft,
     "write_office_draft": _write_office_draft,
     "propose_schedule": _propose_schedule,
+    "list_chosei_events": _list_chosei_events,
+    "get_chosei_event": _get_chosei_event,
     "knowledge_list_tags": _knowledge_list_tags,
     "knowledge_list_docs": _knowledge_list_docs,
     "knowledge_search": _knowledge_search,
@@ -1148,6 +1235,26 @@ _SPECS: list[dict[str, Any]] = [
                     },
                 },
                 "required": ["title", "dates"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_chosei_events",
+            "description": "見られる日程の件名と、候補日ごとの参加状況を読む。回答が無い日は「まだ回答はありません」。",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_chosei_event",
+            "description": "見られる日程の参加状況を読む。eventId は一覧の id。一覧に無い日程は読まない。",
+            "parameters": {
+                "type": "object",
+                "properties": {"eventId": {"type": "string"}},
+                "required": ["eventId"],
             },
         },
     },

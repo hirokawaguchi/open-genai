@@ -248,6 +248,7 @@ OFFICIAL_CATALOG_EXAPP_IDS = (
     "worldmonitor",
     "budget",
     "mail",
+    "talk",
 )
 DEFAULT_RECOMMENDED_EXAPP_IDS = OFFICIAL_CATALOG_EXAPP_IDS
 # 本体に同梱。外部マイクロサービスや画像生成サーバの起動は見ない。
@@ -269,6 +270,7 @@ RECOMMENDED_BACKFILL_IDS = (
     "budget",
     "ledger",
     "mail",
+    "talk",
     "office-word",
     "office-excel",
     "office-powerpoint",
@@ -608,6 +610,10 @@ def upsert_seed_exapp(app: dict[str, Any]) -> None:
                 == "サーバ上の Chromium をこの画面に表示します。公開されている Web サイトを開けます。"
             ):
                 description = app.get("description", "")
+            if app.get("exAppId") == "talk" and "棟" in description:
+                description = app.get("description", "")
+            if app.get("exAppId") == "talk" and "棟" in how_to_use:
+                how_to_use = app.get("howToUse", "")
             # 公開ステータスは管理者がメニュー表示の切り替えに使うので上書きしない
             status = (exists["status"] or "").strip() or app.get("status", "published")
             # teamId もシード定義へ揃える（管理者アプリを専用チームへ移設する移行も兼ねる）

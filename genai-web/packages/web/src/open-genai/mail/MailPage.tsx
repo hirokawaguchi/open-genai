@@ -7,7 +7,7 @@ import { MAIL_EXAPP_ID } from '@/layout/navItems';
 import * as fileApi from '@/lib/fileApi';
 import type { PiiHit } from '@/lib/fetcher';
 import { fileObjectKeyFromUrl } from '@/lib/fileUrl';
-import { openBrowserSurface } from '@/open-genai/browser/browserWindow';
+import { canOpenInAppBrowser, openBrowserSurface } from '@/open-genai/browser/browserWindow';
 import { ComposeIcon, FolderIcon, MailChatIcon, MailboxPanelIcon, folderKind } from './icons';
 import type { AccountInput, AttachmentMode, ChatTurn, MailAccount, MailDraft, MailMessage, MailSecurity } from './types';
 import {
@@ -114,29 +114,6 @@ const quoted = (message: MailMessage): string => {
   return `\n\n${message.from || '差出人'} さんのメール:\n${lines.join('\n')}`;
 };
 
-const remoteBrowserCanOpen = (url: string): boolean => {
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-    if (parsed.port && parsed.port !== '80' && parsed.port !== '443') return false;
-    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-    if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
-      return false;
-    }
-    if (host === '::1' || host.startsWith('127.') || host.startsWith('10.') || host.startsWith('192.168.') || host.startsWith('169.254.')) {
-      return false;
-    }
-    const parts = host.split('.').map((part) => Number(part));
-    if (parts.length === 4 && parts.every((part) => Number.isInteger(part) && part >= 0 && part <= 255)) {
-      const second = parts[1] ?? 0;
-      if (parts[0] === 172 && second >= 16 && second <= 31) return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
-};
-
 const emptyDraft = (): MailDraft => ({
   to: '',
   cc: '',
@@ -229,7 +206,7 @@ export const MailPage = () => {
 
   const openMailLink = (url: string) => {
     setBrowserNotice('');
-    if (!remoteBrowserCanOpen(url)) {
+    if (!canOpenInAppBrowser(url)) {
       const opened = window.open(url, '_blank');
       if (opened) {
         opened.opener = null;

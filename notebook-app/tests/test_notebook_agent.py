@@ -555,6 +555,84 @@ def test_create_event_uses_the_returned_id(monkeypatch):
     assert event_id == "event-1"
 
 
+def test_read_participation_skips_events_outside_the_list(monkeypatch):
+    from app import schedule
+
+    class FakeResponse:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            self.urls = []
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, headers=None):
+            self.urls.append(url)
+            if url.endswith("/events"):
+                return FakeResponse(
+                    200,
+                    {
+                        "events": [
+                            {
+                                "id": "event-1",
+                                "title": "打ち合わせ",
+                                "guest_token": "secret-token",
+                            }
+                        ]
+                    },
+                )
+            return FakeResponse(
+                200,
+                {
+                    "event": {
+                        "id": "event-1",
+                        "title": "打ち合わせ",
+                        "guest_token": "secret-token",
+                    },
+                    "dates": [
+                        {
+                            "id": "date-1",
+                            "date_time": "2026-12-17T10:00:00",
+                            "end_time": None,
+                            "is_all_day": False,
+                        }
+                    ],
+                    "responses": [
+                        {
+                            "participant_name": "川口",
+                            "participant_user_id": "user-1",
+                            "event_date_id": "date-1",
+                            "status": "maybe",
+                        }
+                    ],
+                },
+            )
+
+    monkeypatch.setattr(schedule.httpx, "AsyncClient", FakeClient)
+    hidden, hidden_error = asyncio.run(schedule.read_participation({"x-user-id": "u1"}, "event-2"))
+    assert hidden is None
+    assert hidden_error == "その日程は見られません。"
+    view, error = asyncio.run(schedule.read_participation({"x-user-id": "u1"}, "event-1"))
+    assert error == ""
+    assert view["dates"][0]["answers"] == [{"name": "川口", "status": "未定"}]
+    assert view["lines"] == ["2026-12-17 10:00 川口は未定"]
+    assert "secret-token" not in str(view)
+    assert "user-1" not in str(view)
+    broken, broken_error = asyncio.run(schedule.read_participation({"x-user-id": "u1"}, "event-1/../x"))
+    assert broken is None
+    assert broken_error == "日程の ID がありません。"
+
+
 def test_sse_parser_skips_log_notification():
     text = """event: message
 data: {"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info"}}

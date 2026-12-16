@@ -55,6 +55,10 @@ from . import (
     image_gen,
     mail_attach,
     intauth,
+    talk_access,
+    talk_agent,
+    talk_bridge,
+    talk_exec,
     llm,
     ngwords,
     objstore,
@@ -195,6 +199,8 @@ LMS_APP_URL = os.environ.get("LMS_APP_URL", "http://lms-app:8021/invoke")
 BUDGET_APP_URL = os.environ.get("BUDGET_APP_URL", "http://budget-app:8022/invoke")
 # メール（Compose profiles: ["mail"]）。実 API は /mail/* プロキシ。
 MAIL_APP_URL = os.environ.get("MAIL_APP_URL", "http://mail-app:8025/invoke")
+# トーク（Compose profiles: ["talk"]）。実 API は /talk/* プロキシ。
+TALK_APP_URL = os.environ.get("TALK_APP_URL", "http://talk-app:8026/invoke")
 
 # ノートブック。実 API は /notebook/* プロキシ（旧 /procuretech-hearing/* はエイリアス）。
 NOTEBOOK_APP_URL = (
@@ -1091,6 +1097,32 @@ MAIL_SEED: dict[str, Any] = {
     "status": "published",
 }
 
+# トーク（共通アプリ）。UI は専用ページ /talk。未起動時は /health 失敗で一覧非表示。
+TALK_SEED: dict[str, Any] = {
+    "exAppId": "talk",
+    "teamId": COMMON_TEAM_ID,
+    "exAppName": "トーク",
+    "endpoint": (
+        TALK_APP_URL
+        if TALK_APP_URL.endswith("/invoke")
+        else TALK_APP_URL.rstrip("/") + "/invoke"
+    ),
+    "apiKey": RAG_API_KEY,
+    "config": "",
+    "placeholder": "",
+    "description": "部屋を作り、発言とスタンプを残します。エージェントへの指示で日程調整、台帳、課題、ノートを提案できます。",
+    "howToUse": (
+        "## 使い方\n\n"
+        "- 専用ページ「トーク」で部屋を作り、メンバーを追加します。\n"
+        "- 部屋はチームに属しません。見えるのは、自分がメンバーの部屋だけです。\n"
+        "- 宛先にエージェントを入れると、要約や、日程調整・台帳・課題・ノートへの提案ができます。\n"
+        "- 登録はカードの「登録する」を押した人の権限で行います。押すまで各アプリには書きません。\n"
+        "- 有効化: `docker compose --profile talk up -d` または `COMPOSE_PROFILES=talk`。\n"
+    ),
+    "copyable": False,
+    "status": "published",
+}
+
 WORLDMONITOR_SEED: dict[str, Any] = {
     "exAppId": "worldmonitor",
     "teamId": COMMON_TEAM_ID,
@@ -1271,6 +1303,7 @@ EXAPP_SEEDS = [
     SENGOKU_SEED,
     BUDGET_SEED,
     MAIL_SEED,
+    TALK_SEED,
     WORLDMONITOR_SEED,
     OFFICE_WORD_SEED,
     OFFICE_EXCEL_SEED,
@@ -4644,6 +4677,7 @@ def _official_service_endpoints() -> list[tuple[str, str]]:
         ("sengoku", _as_invoke_url(SENGOKU_APP_URL)),
         ("budget", _as_invoke_url(BUDGET_APP_URL)),
         ("mail", _as_invoke_url(MAIL_APP_URL)),
+        ("talk", _as_invoke_url(TALK_APP_URL)),
         ("worldmonitor", f"{WORLDMONITOR_UPSTREAM}/invoke"),
         ("office-word", f"{OFFICE_UPSTREAM}/invoke"),
         ("office-excel", f"{OFFICE_UPSTREAM}/invoke"),
@@ -13610,3 +13644,779 @@ async def mail_root(request: Request) -> Response:
 @app.api_route("/mail/{path:path}", methods=["GET", "POST", "PATCH", "PUT", "DELETE"])
 async def mail_proxy(path: str, request: Request) -> Response:
     return await _proxy_mail(request, "/" + path.lstrip("/"))
+
+
+# ---------------------------------------------------------------------------
+# トーク専用ページ(/talk)。本文と添付の中身は監査に残さない。
+# ---------------------------------------------------------------------------
+def _talk_base() -> str:
+    return talk_agent.service_base(TALK_APP_URL)
+
+
+def _talk_model_id() -> str:
+    return talk_agent.model_name()
+
+
+async def _talk_display_name(user_id: str) -> str:
+    try:
+        profiles = await portal_login.member_profiles([user_id])
+        name = str((profiles.get(user_id.lower()) or {}).get("name") or "").strip()
+        if name:
+            return name[:80]
+    except Exception:  # noqa: BLE001
+        print("[talk] 表示名の取得に失敗")
+    return user_id
+
+
+async def _talk_headers(
+    request: Request, *, named: bool = False
+) -> tuple[JSONResponse | None, dict[str, str], str, str]:
+    claims = _claims_from_request(request)
+    user_id = _user_id(claims)
+    if not user_id:
+        return JSONResponse(status_code=401, content={"error": "認証が必要です"}), {}, "", ""
+    tenant_id = _active_tenant_id(user_id, claims)
+    groups_str = ",".join(claims.get("groups") or [])
+    team_ids = _user_team_ids_str(user_id)
+    headers = {
+        "x-api-key": RAG_API_KEY,
+        "x-user-id": user_id,
+        "x-user-groups": groups_str,
+        "x-user-tags": team_ids,
+        "x-scope": tenant_id,
+        **intauth.signed_headers(user_id, groups_str, tenant_id, team_ids),
+    }
+    if named:
+        headers["x-user-name"] = quote(await _talk_display_name(user_id), safe="")
+    return None, headers, tenant_id, user_id
+
+
+def _talk_teams(user_id: str, claims: dict[str, Any]) -> list[dict[str, str]]:
+    tenant_id = _active_tenant_id(user_id, claims)
+    teams: list[dict[str, str]] = []
+    for team in teams_store.list_teams_for_member(user_id):
+        full = teams_store.get_team(team["teamId"])
+        if not full or full.get("tenantId") != tenant_id:
+            continue
+        if team["teamId"] in (teams_store.COMMON_TEAM_ID, teams_store.ADMIN_TEAM_ID):
+            continue
+        teams.append(
+            {"teamId": full["teamId"], "teamName": str(full.get("teamName") or full["teamId"])}
+        )
+    return teams
+
+
+def _talk_audit(request: Request, action: str, status: int, detail: str) -> None:
+    try:
+        audit.record(
+            request,
+            action=action,
+            usecase="/talk",
+            exAppId="talk",
+            status=status,
+            input_text=detail[:500],
+        )
+    except Exception:  # noqa: BLE001
+        print("[talk] 監査ログの記録に失敗")
+
+
+def _talk_model_denied(claims: dict[str, Any]) -> str | None:
+    model_id = _talk_model_id()
+    tenant_id = _active_tenant_id(_user_id(claims), claims)
+    if policy.is_model_allowed(
+        _user_scope_ids(claims), _is_system_admin(claims), model_id, tenant_id
+    ):
+        return None
+    return f"モデル「{model_id}」の利用は許可されていません（管理者にお問い合わせください）。"
+
+
+def _talk_texts(data: dict[str, Any]) -> str:
+    parts: list[str] = []
+    for key in ("name", "body", "displayName"):
+        if data.get(key):
+            parts.append(str(data[key]))
+    for item in data.get("files") or []:
+        if isinstance(item, dict) and item.get("filename"):
+            parts.append(str(item["filename"]))
+    payload = data.get("payload")
+    if isinstance(payload, dict):
+        parts.append(json.dumps(payload, ensure_ascii=False))
+    return "\n".join(parts)
+
+
+def _talk_action(method: str, suffix: str) -> str:
+    path = suffix.rstrip("/")
+    if method == "POST" and path == "/rooms":
+        return "talk.room.create"
+    if method == "PATCH" and path.count("/") == 2 and path.startswith("/rooms/"):
+        return "talk.room.rename"
+    if method == "DELETE" and path.count("/") == 2 and path.startswith("/rooms/"):
+        return "talk.room.delete"
+    if method == "POST" and path.endswith("/bridge") and path.startswith("/rooms/"):
+        return "talk.room.bridge"
+    if method == "POST" and path.endswith("/members") and path.startswith("/rooms/"):
+        return "talk.member.add"
+    if method == "DELETE" and "/members/" in path:
+        return "talk.member.remove"
+    if method == "POST" and path.endswith("/messages"):
+        return "talk.message.create"
+    if method == "DELETE" and "/messages/" in path and path.startswith("/rooms/"):
+        return "talk.message.delete"
+    if method == "POST" and path.endswith("/cancel"):
+        return "talk.proposal.cancel"
+    return ""
+
+
+def _talk_detail(action: str, suffix: str, data: dict[str, Any], payload: dict[str, Any]) -> str:
+    room_id = ""
+    parts = [part for part in suffix.split("/") if part]
+    if len(parts) >= 2 and parts[0] == "rooms":
+        room_id = parts[1]
+    if action == "talk.room.create":
+        room = payload.get("room") if isinstance(payload.get("room"), dict) else {}
+        return f"room={room.get('id') or ''}"
+    if action == "talk.message.create":
+        message = payload.get("message") if isinstance(payload.get("message"), dict) else {}
+        kind = str(message.get("kind") or "")
+        attached = bool(message.get("attachments"))
+        return f"room={room_id} kind={kind} attachment={int(attached)}"
+    if action == "talk.message.delete":
+        return f"room={room_id}"
+    if action in {"talk.member.add", "talk.member.remove"}:
+        return f"room={room_id}"
+    if action == "talk.proposal.cancel":
+        proposal = payload.get("proposal") if isinstance(payload.get("proposal"), dict) else {}
+        return f"room={room_id} kind={proposal.get('kind') or ''}"
+    if action in {"talk.room.delete", "talk.room.rename"}:
+        return f"room={room_id}"
+    if action == "talk.room.bridge":
+        room = payload.get("room") if isinstance(payload.get("room"), dict) else {}
+        return f"room={room_id} gateway={room.get('bridgeGateway') or ''}"
+    return ""
+
+
+def _talk_down(exc: Exception) -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={
+            "enabled": False,
+            "error": (
+                "トークに接続できませんでした。"
+                "有効化するには `docker compose --profile talk up -d` "
+                "または `COMPOSE_PROFILES=talk` を設定してください。"
+                f"（詳細: {exc}）"
+            ),
+        },
+    )
+
+
+async def _talk_http(
+    method: str,
+    path: str,
+    headers: dict[str, str],
+    *,
+    json_body: dict[str, Any] | None = None,
+    content: bytes | None = None,
+    content_type: str | None = None,
+    internal: bool = False,
+) -> httpx.Response:
+    sent = dict(headers)
+    if internal:
+        sent["x-talk-internal"] = "1"
+    if json_body is not None:
+        sent["Content-Type"] = "application/json"
+    elif content_type:
+        sent["Content-Type"] = content_type
+    async with httpx.AsyncClient(timeout=120.0) as client:
+        return await client.request(
+            method,
+            _talk_base() + path,
+            headers=sent,
+            json=json_body,
+            content=None if json_body is not None else content,
+        )
+
+
+async def _talk_up(base: str) -> bool:
+    if not base:
+        return False
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            res = await client.get(base + "/health")
+        return res.status_code == 200
+    except httpx.HTTPError:
+        return False
+
+
+def _talk_read_text(res: httpx.Response) -> str:
+    if res.status_code >= 400:
+        try:
+            message = str(res.json().get("error") or "")
+        except ValueError:
+            message = ""
+        return message or f"読めませんでした（{res.status_code}）"
+    return res.text[:4000]
+
+
+async def _talk_web_context(
+    request: Request, room_messages: list[dict[str, Any]]
+) -> tuple[list[dict[str, str]], str, str]:
+    """エージェント宛の本文で Web を検索する。抜粋はモデル用で、部屋の発言にはしない。
+
+    3 つ目は、モデルを呼ばずにそのまま返す失敗の文。空なら抜粋で答える。
+    """
+    query, history = talk_agent.web_search_request(room_messages)
+    if not query:
+        return [], talk_agent.format_web_context([]), ""
+    if history and (len(query) < 12 or websearch.FOLLOWUP_RE.search(query)):
+        query = await _web_search_rewrite(history, query)
+    _user_id, tenant_id, _claims = _request_scope(request)
+    denied = _ngword_denied(request, query, usecase="/talk")
+    if denied:
+        return [], talk_agent.format_web_context([], error=denied), ""
+    query = _masked_prompt(query, tenant_id)
+    try:
+        audit.record(request, action="web_search", usecase="/talk", input_text=query)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        passages = await websearch.search(query)
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        print(f"[talk] web search failed: {status}")
+        if status == 403:
+            return [], "", (
+                "Web検索の接続先が、APIキーの無い利用を拒否しました。"
+                "FIRECRAWL_API_KEY を設定すると検索できます。"
+            )
+        return [], "", "Web検索の接続先がエラーを返したため、結果を取得できませんでした。"
+    except Exception as exc:  # noqa: BLE001
+        print(f"[talk] web search failed: {type(exc).__name__}")
+        return [], "", "Web検索の接続先に届かなかったため、結果を取得できませんでした。"
+    return passages, talk_agent.format_web_context(passages), ""
+
+
+async def _talk_mcp_view(request: Request) -> dict[str, Any]:
+    """依頼した人の、ノートブックで On の MCP。読めないときは空。"""
+    empty: dict[str, Any] = {"tools": [], "notes": "", "firecrawl": False, "ok": False}
+    err, service_headers = _procuretech_hearing_headers(request)
+    if err:
+        return empty
+    base = talk_agent.service_base(NOTEBOOK_APP_URL)
+    if not base or not await _talk_up(base):
+        return empty
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            res = await client.get(base + "/agent-tools", headers=service_headers)
+    except httpx.HTTPError:
+        return empty
+    if res.status_code != 200:
+        return empty
+    try:
+        data = res.json()
+    except ValueError:
+        return empty
+    if not isinstance(data, dict):
+        return empty
+    data["ok"] = True
+    return data
+
+
+async def _talk_agent_reply(
+    request: Request, headers: dict[str, str], room_id: str, *, web_search: bool = False
+) -> dict[str, Any] | None:
+    try:
+        return await _talk_agent_reply_body(request, headers, room_id, web_search=web_search)
+    finally:
+        if room_id:
+            try:
+                await _talk_http(
+                    "POST",
+                    f"/rooms/{room_id}/agent-idle",
+                    headers,
+                    json_body={"searching": web_search},
+                    internal=True,
+                )
+            except httpx.HTTPError:
+                pass
+
+
+async def _talk_agent_reply_body(
+    request: Request, headers: dict[str, str], room_id: str, *, web_search: bool = False
+) -> dict[str, Any] | None:
+    try:
+        listed = await _talk_http(
+            "GET", f"/rooms/{room_id}/messages?limit=40", headers
+        )
+    except httpx.HTTPError:
+        return None
+    if listed.status_code != 200:
+        return None
+    try:
+        room_messages = listed.json().get("messages") or []
+    except ValueError:
+        return None
+
+    async def read_tool(name: str, args: dict[str, Any]) -> str:
+        try:
+            if name == "list_chosei_events":
+                if not await _talk_up(talk_agent.service_base(CHOSEI_APP_URL)):
+                    return "日程調整は止まっています。"
+                err, service_headers = _chosei_headers(request)
+                if err:
+                    return "日程調整を読めませんでした。"
+                base = talk_agent.service_base(CHOSEI_APP_URL)
+                async with httpx.AsyncClient(timeout=30.0) as client:
+                    res = await client.get(base + "/events", headers=service_headers)
+                    if res.status_code >= 400:
+                        return _talk_read_text(res)
+                    try:
+                        listed_events = res.json().get("events") or []
+                    except ValueError:
+                        return "日程調整を読めませんでした。"
+                    summaries = []
+                    for item in listed_events[:8]:
+                        event_id = talk_agent.chosei_event_id(
+                            item.get("id") if isinstance(item, dict) else ""
+                        )
+                        if not event_id:
+                            continue
+                        detail_res = await client.get(
+                            base + f"/events/{event_id}", headers=service_headers
+                        )
+                        if detail_res.status_code >= 400:
+                            continue
+                        try:
+                            summaries.append(talk_agent.participation_view(detail_res.json()))
+                        except ValueError:
+                            continue
+                if not summaries:
+                    return "見られる日程はありません。"
+                return json.dumps({"events": summaries}, ensure_ascii=False)
+            if name == "get_chosei_event":
+                event_id = talk_agent.chosei_event_id(args.get("eventId"))
+                if not event_id:
+                    return "日程の ID がありません。"
+                if not await _talk_up(talk_agent.service_base(CHOSEI_APP_URL)):
+                    return "日程調整は止まっています。"
+                err, service_headers = _chosei_headers(request)
+                if err:
+                    return "日程調整を読めませんでした。"
+                base = talk_agent.service_base(CHOSEI_APP_URL)
+                async with httpx.AsyncClient(timeout=30.0) as client:
+                    listed_res = await client.get(base + "/events", headers=service_headers)
+                    if listed_res.status_code >= 400:
+                        return _talk_read_text(listed_res)
+                    try:
+                        visible = {
+                            str(item.get("id") or "")
+                            for item in (listed_res.json().get("events") or [])
+                            if isinstance(item, dict)
+                        }
+                    except ValueError:
+                        return "日程調整を読めませんでした。"
+                    if event_id not in visible:
+                        return "その日程は見られません。"
+                    res = await client.get(base + f"/events/{event_id}", headers=service_headers)
+                if res.status_code >= 400:
+                    return _talk_read_text(res)
+                try:
+                    detail = res.json()
+                except ValueError:
+                    return "日程調整を読めませんでした。"
+                return json.dumps(talk_agent.participation_view(detail), ensure_ascii=False)
+            if name == "list_ledgers":
+                if not await _talk_up(talk_agent.service_base(LEDGER_APP_URL)):
+                    return "台帳は止まっています。"
+                err, service_headers, _tenant = _ledger_headers(request)
+                if err:
+                    return "台帳を読めませんでした。"
+                async with httpx.AsyncClient(timeout=30.0) as client:
+                    res = await client.get(
+                        talk_agent.service_base(LEDGER_APP_URL) + "/ledgers",
+                        headers=service_headers,
+                    )
+                return _talk_read_text(res)
+            if name == "get_ledger":
+                ledger_id = str(args.get("ledgerId") or "").strip()
+                if not ledger_id:
+                    return "台帳の ID がありません。"
+                err, service_headers, _tenant = _ledger_headers(request)
+                if err:
+                    return "台帳を読めませんでした。"
+                async with httpx.AsyncClient(timeout=30.0) as client:
+                    res = await client.get(
+                        talk_agent.service_base(LEDGER_APP_URL) + f"/ledgers/{ledger_id}",
+                        headers=service_headers,
+                    )
+                return _talk_read_text(res)
+        except httpx.HTTPError:
+            return "読めませんでした。"
+        return "その参照はできません。"
+
+    async def available(kind: str) -> bool:
+        bases = {
+            "chosei_event": talk_agent.service_base(CHOSEI_APP_URL),
+            "ledger_row": talk_agent.service_base(LEDGER_APP_URL),
+            "task_issue": talk_agent.service_base(TASKLOG_APP_URL),
+            "notebook_source": talk_agent.service_base(NOTEBOOK_APP_URL),
+        }
+        return await _talk_up(bases.get(kind, ""))
+
+    passages: list[dict[str, str]] = []
+    web_context = ""
+    search_failure = ""
+    mcp_view = await _talk_mcp_view(request)
+    mcp_tools = mcp_view.get("tools") if isinstance(mcp_view.get("tools"), list) else []
+    mcp_notes = str(mcp_view.get("notes") or "")
+    if web_search and websearch.enabled():
+        if mcp_view.get("ok") and mcp_view.get("firecrawl"):
+            passages, web_context, search_failure = await _talk_web_context(request, room_messages)
+        elif not mcp_view.get("ok"):
+            web_context = (
+                "Web検索は、ノートブックの MCP 設定を読めなかったため行っていません。"
+                "検索したと書かず、その旨を伝えてください。"
+            )
+        else:
+            web_context = (
+                "Web検索はノートブックの MCP でオフです。"
+                "検索したと書かず、オフであることを伝えてください。"
+            )
+
+    async def call_mcp(name: str, args: dict[str, Any]) -> str:
+        err, service_headers = _procuretech_hearing_headers(request)
+        if err:
+            return "MCP を呼べませんでした。"
+        base = talk_agent.service_base(NOTEBOOK_APP_URL)
+        try:
+            async with httpx.AsyncClient(timeout=50.0) as client:
+                res = await client.post(
+                    base + "/agent-tools/call",
+                    headers=service_headers,
+                    json={"name": name, "arguments": args},
+                )
+        except httpx.HTTPError:
+            return "MCP の呼び出しに失敗しました。"
+        if res.status_code >= 400:
+            return "MCP の呼び出しに失敗しました。"
+        try:
+            body = res.json()
+        except ValueError:
+            return "MCP の応答を読めませんでした。"
+        return str(body.get("text") or "") if isinstance(body, dict) else ""
+
+    if search_failure:
+        result = {"text": search_failure, "proposal": None}
+    else:
+        result = await talk_bridge.reply(
+            room_messages,
+            read_tool=read_tool,
+            available=available,
+            web_context=web_context,
+            mcp_tools=mcp_tools,
+            mcp_notes=mcp_notes,
+            mcp_tool=call_mcp,
+        )
+    reply_text = talk_agent.with_sources(str(result.get("text") or ""), passages) or "返事を作れませんでした。"
+    try:
+        saved = await _talk_http(
+            "POST",
+            f"/rooms/{room_id}/agent-messages",
+            headers,
+            json_body={
+                "body": reply_text,
+                "proposal": result.get("proposal"),
+            },
+            internal=True,
+        )
+    except httpx.HTTPError:
+        return None
+    if saved.status_code >= 400:
+        return None
+    try:
+        return saved.json().get("message")
+    except ValueError:
+        return None
+
+
+def _talk_pii(tenant_id: str, text: str) -> dict[str, Any] | None:
+    if not text.strip():
+        return None
+    try:
+        from shared.pii_scan import format_warning_message, load_pii_settings, scan
+
+        settings = load_pii_settings(tenant_id)
+        found = scan(
+            text,
+            enable_ner=False,
+            check_mynumber=bool(settings.get("check_mynumber", True)),
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"[talk] 個人情報検査をスキップ: {exc}")
+        return None
+    categories = found.get("categories") or []
+    if not categories:
+        return None
+    return {
+        "warned": True,
+        "categories": categories,
+        "message": format_warning_message(found),
+    }
+
+
+async def _proxy_talk(request: Request, suffix: str) -> Response:
+    if talk_access.client_blocked(suffix):
+        return JSONResponse(status_code=403, content={"error": "この操作はできません"})
+    named = request.method != "GET"
+    err, headers, tenant_id, user_id = await _talk_headers(request, named=named)
+    if err:
+        return err
+    body = await request.body()
+    data = _mail_json(body)
+    action = _talk_action(request.method, suffix)
+    claims = _claims_from_request(request)
+    if request.method == "POST" and suffix.rstrip("/").endswith("/messages"):
+        if talk_agent.wants_agent(data.get("mentionIds") if isinstance(data.get("mentionIds"), list) else []):
+            denied = _talk_model_denied(claims)
+            if denied:
+                return JSONResponse(status_code=403, content={"error": denied})
+    if request.method in {"POST", "PATCH"}:
+        creating = request.method == "POST" and suffix.rstrip("/") == "/rooms"
+        adding = request.method == "POST" and suffix.rstrip("/").endswith("/members")
+        if creating or adding:
+            outsider = talk_access.outside_tenant(
+                talk_access.member_ids_in(data, creating_room=creating),
+                {row["userId"] for row in teams_store.list_tenant_memberships(tenant_id)},
+            )
+            if outsider:
+                return JSONResponse(status_code=400, content={"error": outsider})
+        blocked, reason = ngwords.check(_talk_texts(data), tenant_id)
+        if blocked:
+            _talk_audit(request, "input.blocked", 403, "")
+            return JSONResponse(
+                status_code=403,
+                content={"error": reason or "入力に使用できない語句が含まれています。"},
+            )
+    content_type = request.headers.get("content-type")
+    search_on = (
+        request.method == "POST"
+        and suffix.rstrip("/").endswith("/messages")
+        and isinstance(data, dict)
+        and bool(data.get("webSearch"))
+        and websearch.enabled()
+    )
+    if isinstance(data, dict) and data.get("webSearch") and not search_on:
+        data = {key: value for key, value in data.items() if key != "webSearch"}
+        body = json.dumps(data, ensure_ascii=False).encode()
+        content_type = "application/json"
+    url_suffix = suffix
+    if request.url.query:
+        url_suffix = f"{suffix}?{request.url.query}"
+    try:
+        res = await _talk_http(
+            request.method,
+            url_suffix,
+            headers,
+            content=body,
+            content_type=content_type,
+        )
+    except httpx.HTTPError as exc:
+        if action:
+            _talk_audit(request, action, 503, "")
+        return _talk_down(exc)
+    media = (res.headers.get("content-type") or "application/json").split(";")[0]
+    payload: dict[str, Any] = {}
+    if "json" in media:
+        payload = _mail_json(res.content)
+    if action:
+        _talk_audit(request, action, res.status_code, _talk_detail(action, suffix, data, payload))
+    if (
+        res.status_code < 300
+        and request.method == "POST"
+        and suffix.rstrip("/").endswith("/messages")
+        and isinstance(payload.get("message"), dict)
+    ):
+        message = payload["message"]
+        scan = str(message.pop("scanText", "") or "")
+        requested = bool(message.pop("agentRequested", False))
+        warning = _talk_pii(tenant_id, f"{message.get('body') or ''}\n{scan}")
+        if warning:
+            payload["pii"] = warning
+        if requested:
+            agent_message = await _talk_agent_reply(
+                request,
+                headers,
+                message.get("roomId") or "",
+                web_search=search_on,
+            )
+            if agent_message:
+                payload["agentMessage"] = agent_message
+        return JSONResponse(status_code=res.status_code, content=payload)
+    response = Response(content=res.content, status_code=res.status_code, media_type=media)
+    disposition = res.headers.get("content-disposition")
+    if disposition:
+        response.headers["Content-Disposition"] = disposition
+    return response
+
+
+@app.get("/talk/directory")
+async def talk_directory(request: Request) -> JSONResponse:
+    err, _headers, tenant_id, user_id = await _talk_headers(request)
+    if err:
+        return err
+    if not teams_store.get_tenant_membership(tenant_id, user_id):
+        return JSONResponse(status_code=403, content={"error": "メンバーを表示できません"})
+    rows = teams_store.list_tenant_memberships(tenant_id)
+    profiles: dict[str, Any] = {}
+    try:
+        profiles = await portal_login.member_profiles([row["userId"] for row in rows])
+    except Exception:  # noqa: BLE001
+        print("[talk] 名簿の表示名を取得できませんでした")
+    members = []
+    for row in rows:
+        uid = row["userId"]
+        name = str((profiles.get(uid.lower()) or {}).get("name") or "").strip()
+        members.append({"userId": uid, "displayName": name or uid})
+    return JSONResponse(content={"members": members})
+
+
+@app.get("/talk/teams")
+async def talk_teams(request: Request) -> JSONResponse:
+    err, _headers, _tenant_id, user_id = await _talk_headers(request)
+    if err:
+        return err
+    claims = _claims_from_request(request)
+    return JSONResponse(content={"teams": _talk_teams(user_id, claims)})
+
+
+@app.post("/talk/rooms/{room_id}/proposals/{proposal_id}/confirm")
+async def talk_confirm(room_id: str, proposal_id: str, request: Request) -> JSONResponse:
+    err, headers, tenant_id, user_id = await _talk_headers(request, named=True)
+    if err:
+        return err
+    try:
+        current = await _talk_http(
+            "GET", f"/rooms/{room_id}/proposals/{proposal_id}", headers
+        )
+    except httpx.HTTPError as exc:
+        return _talk_down(exc)
+    if current.status_code != 200:
+        return JSONResponse(status_code=current.status_code, content=_mail_json(current.content))
+    proposal = _mail_json(current.content).get("proposal")
+    if not isinstance(proposal, dict):
+        return JSONResponse(status_code=404, content={"error": "提案が見つかりません"})
+    incoming = _mail_json(await request.body())
+    payload = incoming.get("payload") if isinstance(incoming.get("payload"), dict) else proposal.get("payload")
+    if not isinstance(payload, dict):
+        payload = {}
+    blocked, reason = ngwords.check(json.dumps(payload, ensure_ascii=False), tenant_id)
+    if blocked:
+        _talk_audit(request, "input.blocked", 403, "")
+        return JSONResponse(
+            status_code=403,
+            content={"error": reason or "入力に使用できない語句が含まれています。"},
+        )
+    kind = str(proposal.get("kind") or "")
+    claims = _claims_from_request(request)
+
+    async def begin() -> dict[str, Any] | None:
+        res = await _talk_http(
+            "POST",
+            f"/rooms/{room_id}/proposals/{proposal_id}/begin",
+            headers,
+            json_body={"payload": payload},
+            internal=True,
+        )
+        if res.status_code == 409:
+            return None
+        body = _mail_json(res.content)
+        if res.status_code >= 400:
+            raise RuntimeError(str(body.get("error") or "確認を始められませんでした"))
+        saved = body.get("proposal")
+        return saved if isinstance(saved, dict) else None
+
+    async def finish(target_id: str, summary: str) -> None:
+        res = await _talk_http(
+            "POST",
+            f"/rooms/{room_id}/proposals/{proposal_id}/finish",
+            headers,
+            json_body={"targetId": target_id, "summary": summary},
+            internal=True,
+        )
+        if res.status_code >= 400:
+            raise RuntimeError(str(_mail_json(res.content).get("error") or "記録に失敗しました"))
+
+    async def abort() -> None:
+        await _talk_http(
+            "POST",
+            f"/rooms/{room_id}/proposals/{proposal_id}/abort",
+            headers,
+            json_body={},
+            internal=True,
+        )
+
+    async def perform(perform_kind: str, perform_payload: dict[str, Any]) -> tuple[str, str]:
+        if perform_kind == "task_issue":
+            allowed = {team["teamId"] for team in _talk_teams(user_id, claims)}
+            if perform_payload.get("teamId") not in allowed:
+                raise ValueError("課題の登録先チームを選んでください")
+
+        async def post(service: str, method: str, path: str, body: dict[str, Any]) -> dict[str, Any]:
+            if service == "chosei":
+                service_err, service_headers = _chosei_headers(request)
+                base = talk_agent.service_base(CHOSEI_APP_URL)
+            elif service == "ledger":
+                service_err, service_headers, _tenant = _ledger_headers(request)
+                base = talk_agent.service_base(LEDGER_APP_URL)
+            elif service == "tasklog":
+                service_err, service_headers = await _nishukan_headers(request)
+                base = _tasklog_app_url("")
+            elif service == "notebook":
+                service_err, service_headers = _procuretech_hearing_headers(request)
+                base = talk_agent.service_base(NOTEBOOK_APP_URL)
+            else:
+                raise RuntimeError("その提案は登録できません")
+            if service_err:
+                raise RuntimeError("認証が必要です")
+            async with httpx.AsyncClient(timeout=60.0) as client:
+                res = await client.request(method, base + path, headers=service_headers, json=body)
+            saved = _mail_json(res.content)
+            if res.status_code >= 400:
+                raise RuntimeError(str(saved.get("error") or "登録に失敗しました"))
+            return saved
+
+        return await talk_exec.perform(perform_kind, perform_payload, post)
+
+    if not talk_exec.should_perform(str(proposal.get("status") or "")):
+        _talk_audit(request, "talk.proposal.confirm", 200, f"kind={kind}")
+        return JSONResponse(content={"proposal": proposal, "performed": False})
+    try:
+        result = await talk_bridge.confirm(
+            str(proposal.get("status") or ""),
+            payload,
+            perform,
+            begin,
+            finish,
+            abort,
+        )
+    except (httpx.HTTPError, RuntimeError) as exc:
+        return JSONResponse(status_code=502, content={"error": str(exc)})
+    if not result.get("ok"):
+        return JSONResponse(status_code=400, content={"error": result.get("error") or "登録に失敗しました"})
+    _talk_audit(
+        request,
+        "talk.proposal.confirm",
+        200,
+        f"kind={kind} target={result.get('targetId') or ''}",
+    )
+    return JSONResponse(content={"ok": True, "performed": bool(result.get("performed")), "targetId": result.get("targetId") or ""})
+
+
+@app.api_route("/talk", methods=["GET", "POST", "PATCH", "PUT", "DELETE"])
+async def talk_root(request: Request) -> Response:
+    return await _proxy_talk(request, "")
+
+
+@app.api_route("/talk/{path:path}", methods=["GET", "POST", "PATCH", "PUT", "DELETE"])
+async def talk_proxy(path: str, request: Request) -> Response:
+    return await _proxy_talk(request, "/" + path.lstrip("/"))

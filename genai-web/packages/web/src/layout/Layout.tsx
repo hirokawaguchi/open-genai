@@ -24,6 +24,7 @@ const FOOTER_HIDDEN_PATHS = [
   '/sengoku',
   '/budget',
   '/mail',
+  '/talk',
   '/worldmonitor',
   '/browser',
   '/office',
