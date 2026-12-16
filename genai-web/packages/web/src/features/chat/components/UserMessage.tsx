@@ -1,5 +1,5 @@
 import type { ShownMessage } from 'genai-web';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { FileCard } from '@/features/chat/components/FileCard';
 import { ZoomUpImage } from '@/features/chat/components/ZoomUpImage';
 import { ZoomUpVideo } from '@/features/chat/components/ZoomUpVideo';
@@ -7,11 +7,40 @@ import { useFiles } from '@/hooks/useFiles';
 import { useUsecasePath } from '@/hooks/useUsecasePath';
 import { useTyping } from '@/hooks/useTyping';
 
-type Props = {
-  chatContent: ShownMessage;
+const CHAT_URL = /https?:\/\/[^\s<>"']+/g;
+
+const linkNodes = (text: string, onOpenLink: (url: string) => void): ReactNode[] => {
+  const nodes: ReactNode[] = [];
+  let last = 0;
+  for (const match of text.matchAll(CHAT_URL)) {
+    const raw = match[0];
+    const start = match.index ?? 0;
+    const href = raw.replace(/[.,);:]+$/, '');
+    const trailing = raw.slice(href.length);
+    if (start > last) nodes.push(text.slice(last, start));
+    nodes.push(
+      <button
+        key={`${start}-${href}`}
+        type='button'
+        className='break-all text-left text-blue-900 underline'
+        onClick={() => onOpenLink(href)}
+      >
+        {href}
+      </button>,
+    );
+    if (trailing) nodes.push(trailing);
+    last = start + raw.length;
+  }
+  if (last < text.length) nodes.push(text.slice(last));
+  return nodes;
 };
 
-export const UserMessage = ({ chatContent }: Props) => {
+type Props = {
+  chatContent: ShownMessage;
+  onOpenLink?: (url: string) => void;
+};
+
+export const UserMessage = ({ chatContent, onOpenLink }: Props) => {
   const { usecase } = useUsecasePath();
   const { getFileDownloadSignedUrl } = useFiles(usecase);
 
@@ -81,7 +110,9 @@ export const UserMessage = ({ chatContent }: Props) => {
                 })}
               </div>
             )}
-            <div className='whitespace-pre-wrap'>{typingTextOutput}</div>
+            <div className='whitespace-pre-wrap'>
+              {onOpenLink ? linkNodes(typingTextOutput, onOpenLink) : typingTextOutput}
+            </div>
           </div>
         </div>
       </div>

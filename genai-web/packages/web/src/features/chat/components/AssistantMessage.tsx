@@ -25,6 +25,7 @@ type Props = {
   loading?: boolean;
   allowRetry?: boolean;
   retryGeneration?: () => void;
+  onOpenLink?: (url: string) => void;
 };
 
 export const AssistantMessage = ({
@@ -34,6 +35,7 @@ export const AssistantMessage = ({
   loading,
   allowRetry,
   retryGeneration,
+  onOpenLink,
 }: Props) => {
   const { usecase } = useUsecasePath();
   const { getFileDownloadSignedUrl } = useFiles(usecase);
@@ -78,7 +80,9 @@ export const AssistantMessage = ({
                     )}
                   </div>
                 </summary>
-                <Markdown prefix={`${idx}-trace`}>{chatContent.trace}</Markdown>
+                <Markdown prefix={`${idx}-trace`} onOpenLink={onOpenLink}>
+                  {chatContent.trace}
+                </Markdown>
               </details>
             )}
             {chatContent.extraData && (
@@ -120,7 +124,9 @@ export const AssistantMessage = ({
               </div>
             )}
             <div ref={copyTextRef}>
-              <Markdown prefix={`${idx}`}>{typingTextOutput}</Markdown>
+              <Markdown prefix={`${idx}`} onOpenLink={onOpenLink}>
+                {typingTextOutput}
+              </Markdown>
             </div>
             {loading && <ProgressIndicator className='my-0.5' />}
 

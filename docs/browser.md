@@ -19,6 +19,7 @@ docker compose --profile browser up -d --build
 ## 構成
 
 - 起動ページ: `/browser`。ここからアドレスバーのない別ウィンドウを開く
+- チャット、メール、トークの本文にある http と https のリンクも、同じウィンドウで開く。閉域やプライベートアドレス、80 と 443 以外のポートは、通常の別ウィンドウで開く
 - 別ウィンドウの中は Chromium だけ。Open GENAI のヘッダも、`/browser/window` のアドレスバーも出さない
 - フロント: `genai-web/packages/web/src/open-genai/browser/`（`BrowserPage`、`BrowserWindowPage`、noVNC）
 - マイクロサービス: `browser-app`（コンテナ `open-genai-browser-app`。内部ポート `8024`）

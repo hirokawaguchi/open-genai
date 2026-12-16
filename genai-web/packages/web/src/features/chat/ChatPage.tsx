@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { PiBookOpenBold } from 'react-icons/pi';
 import { useLocation, useNavigate } from 'react-router';
 import { PageTitle } from '@/components/PageTitle';
@@ -37,6 +37,7 @@ import { useFollow } from '@/hooks/useFollow';
 import { useLiveStatusMessage } from '@/hooks/useLiveStatusMessage';
 import { useScreen } from '@/hooks/useScreen';
 import { useUsecasePath } from '@/hooks/useUsecasePath';
+import { openExternalLink } from '@/open-genai/browser/browserWindow';
 import { useSystemContext } from './hooks/useSystemContext';
 import { ChatPageQueryParams } from './types';
 
@@ -102,6 +103,14 @@ export const ChatPage = () => {
   const [showPromptListDialog, setShowPromptListDialog] = useState(false);
   const [isNotificationDialogOpen, setIsNotificationDialogOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [browserNotice, setBrowserNotice] = useState('');
+  const browserWindowRef = useRef<Window | null>(null);
+  const openChatLink = useCallback((url: string) => {
+    void openExternalLink(browserWindowRef.current, url).then((result) => {
+      browserWindowRef.current = result.window;
+      setBrowserNotice(result.notice);
+    });
+  }, []);
   const { systemContextList, onSaveSystemContext, onDeleteSystemContext, onUpdateSystemContext } =
     useSystemContext();
 
@@ -296,6 +305,7 @@ export const ChatPage = () => {
                       loading={loading && idx === messages.length - 1}
                       allowRetry={idx === messages.length - 1}
                       retryGeneration={onRetry}
+                      onOpenLink={openChatLink}
                     />
                   ))}
                 {webSearching && (
@@ -313,6 +323,12 @@ export const ChatPage = () => {
 
               <div ref={scrollBottomAnchorRef} />
             </div>
+
+            {browserNotice && (
+              <p className='px-2 text-dns-14N-130 text-red-800' role='alert'>
+                {browserNotice}
+              </p>
+            )}
 
             <div className='sticky bottom-0 z-1'>
               <ChatInput onSend={onSend} fileUpload={fileUploadable} accept={accept} />

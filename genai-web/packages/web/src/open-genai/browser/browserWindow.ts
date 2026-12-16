@@ -152,6 +152,34 @@ export const openBrowserWindow = (existing: Window | null, url?: string): Window
   return opened;
 };
 
+export const BROWSER_POPUP_NOTICE =
+  '別ウィンドウを開けませんでした。ポップアップを許可してから、もう一度開いてください。';
+
+/**
+ * 公開の http / https は Web ブラウザアプリで開く。
+ * 閉域やプライベートアドレスは、通常の別ウィンドウで開く。
+ * 返す window は、次にアプリを開くときに使う。通常の別ウィンドウは含めない。
+ */
+export const openExternalLink = async (
+  existing: Window | null,
+  url: string,
+): Promise<{ window: Window | null; notice: string }> => {
+  if (!canOpenInAppBrowser(url)) {
+    const opened = window.open(url, '_blank');
+    if (opened) {
+      opened.opener = null;
+      return { window: existing, notice: '' };
+    }
+    return { window: existing, notice: BROWSER_POPUP_NOTICE };
+  }
+  try {
+    const opened = await openBrowserSurface(existing, url);
+    return { window: opened, notice: opened ? '' : BROWSER_POPUP_NOTICE };
+  } catch {
+    return { window: existing, notice: BROWSER_POPUP_NOTICE };
+  }
+};
+
 /**
  * アドレスバーのないウィンドウで Chromium を開く。
  * 未対応のブラウザだけ、アドレスバー付きの新規ウィンドウに戻す。

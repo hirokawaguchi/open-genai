@@ -9,15 +9,16 @@ type Props = {
   loading?: boolean;
   allowRetry?: boolean;
   retryGeneration?: () => void;
+  onOpenLink?: (url: string) => void;
 };
 
-export const ChatMessage = ({ chatContent, ...rest }: Props) => {
+export const ChatMessage = ({ chatContent, onOpenLink, ...rest }: Props) => {
   if (chatContent.role === 'user') {
-    return <UserMessage chatContent={chatContent} />;
+    return <UserMessage chatContent={chatContent} onOpenLink={onOpenLink} />;
   }
 
   if (chatContent.role === 'assistant') {
-    return <AssistantMessage chatContent={chatContent} {...rest} />;
+    return <AssistantMessage chatContent={chatContent} onOpenLink={onOpenLink} {...rest} />;
   }
 
   return null;

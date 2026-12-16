@@ -1,5 +1,5 @@
 import 'katex/dist/katex.min.css';
-import React, { ComponentProps, useEffect, useState } from 'react';
+import React, { ComponentProps, useEffect, useMemo, useState } from 'react';
 import { ErrorBoundary } from 'react-error-boundary';
 import { ExtraProps, default as ReactMarkdown } from 'react-markdown';
 import rehypeKatex from 'rehype-katex';
@@ -17,15 +17,27 @@ type Props = {
   className?: string;
   children: string;
   prefix?: string;
+  onOpenLink?: (url: string) => void;
 };
 
-const LinkRenderer = (props: ComponentProps<'a'>) => {
+const LinkRenderer = ({
+  onOpenLink,
+  ...props
+}: ComponentProps<'a'> & { onOpenLink?: (url: string) => void }) => {
+  const href = props.href ?? '';
+  const openInApp = Boolean(onOpenLink) && (href.startsWith('http://') || href.startsWith('https://'));
   return (
     <Link
       id={props.id}
-      href={props.href}
-      target={props.href?.startsWith('#') ? '_self' : '_blank'}
+      href={href}
+      target={href.startsWith('#') ? '_self' : '_blank'}
       rel='noopener noreferrer'
+      icon={openInApp ? { 'aria-label': 'Webブラウザで開きます' } : undefined}
+      onClick={(event) => {
+        if (!openInApp || !onOpenLink) return;
+        event.preventDefault();
+        onOpenLink(href);
+      }}
     >
       {props.children}
     </Link>
@@ -99,14 +111,17 @@ const CodeRenderer = ({ className, children, node }: ComponentProps<'code'> & Ex
   );
 };
 
-const components: ComponentProps<typeof ReactMarkdown>['components'] = {
-  a: LinkRenderer,
-  img: ImageRenderer,
-  sup: SupRenderer,
-  code: CodeRenderer,
-};
+export const Markdown = React.memo(({ className, prefix, children, onOpenLink }: Props) => {
+  const components = useMemo<ComponentProps<typeof ReactMarkdown>['components']>(
+    () => ({
+      a: (props) => <LinkRenderer {...props} onOpenLink={onOpenLink} />,
+      img: ImageRenderer,
+      sup: SupRenderer,
+      code: CodeRenderer,
+    }),
+    [onOpenLink],
+  );
 
-export const Markdown = React.memo(({ className, prefix, children }: Props) => {
   return (
     <ErrorBoundary fallback={<ErrorText>コンテンツの表示中にエラーが発生しました。</ErrorText>}>
       <div

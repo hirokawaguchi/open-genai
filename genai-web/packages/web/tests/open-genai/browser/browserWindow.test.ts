@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  BROWSER_POPUP_NOTICE,
   BROWSER_VIEW_ROOT_ID,
   BROWSER_WINDOW_PATH,
+  getBrowserLaunchUrl,
   getBrowserPipMount,
   openBrowserSurface,
   openBrowserWindow,
+  openExternalLink,
 } from '@/open-genai/browser/browserWindow';
 
 afterEach(() => {
@@ -50,6 +53,47 @@ describe('openBrowserWindow', () => {
       vi.fn(() => null),
     );
     expect(openBrowserWindow(null)).toBeNull();
+  });
+});
+
+describe('openExternalLink', () => {
+  it('公開URLはWebブラウザアプリで開く', async () => {
+    vi.stubGlobal('documentPictureInPicture', undefined);
+    const popup = { closed: false, focus: vi.fn() };
+    const open = vi.fn(() => popup);
+    vi.stubGlobal('open', open);
+    const result = await openExternalLink(null, 'https://example.jp/article');
+    expect(result.notice).toBe('');
+    expect(result.window).toBe(popup);
+    expect(open).toHaveBeenCalledWith(
+      `${BROWSER_WINDOW_PATH}?url=${encodeURIComponent('https://example.jp/article')}`,
+      'open-genai-browser',
+      expect.stringContaining('popup=yes'),
+    );
+    expect(getBrowserLaunchUrl()).toBe('https://example.jp/article');
+  });
+
+  it('閉域のURLは通常の別ウィンドウで開き、アプリの窓は置き換えない', async () => {
+    const existing = { closed: false } as unknown as Window;
+    const opened = { closed: false, opener: window };
+    const open = vi.fn(() => opened);
+    vi.stubGlobal('open', open);
+    const result = await openExternalLink(existing, 'http://localhost:8333/file');
+    expect(result.window).toBe(existing);
+    expect(result.notice).toBe('');
+    expect(open).toHaveBeenCalledWith('http://localhost:8333/file', '_blank');
+    expect(opened.opener).toBeNull();
+  });
+
+  it('アプリのウィンドウが止まったときは案内を返す', async () => {
+    vi.stubGlobal('documentPictureInPicture', undefined);
+    vi.stubGlobal(
+      'open',
+      vi.fn(() => null),
+    );
+    const result = await openExternalLink(null, 'https://example.jp/article');
+    expect(result.window).toBeNull();
+    expect(result.notice).toBe(BROWSER_POPUP_NOTICE);
   });
 });
 
