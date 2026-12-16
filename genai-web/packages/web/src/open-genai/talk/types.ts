@@ -71,5 +71,15 @@ export type TalkPii = {
   message?: string;
 };
 
+export type TalkBookmark = {
+  messageId: string;
+  roomId: string;
+  roomName: string;
+  authorName: string;
+  preview: string;
+  createdAt: string;
+  deleted?: boolean;
+};
+
 export type TalkDirectory = { members: TalkRoomMember[] };
 export type TalkTeams = { teams: { teamId: string; teamName: string }[] };

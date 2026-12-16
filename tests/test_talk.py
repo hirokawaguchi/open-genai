@@ -88,6 +88,34 @@ def test_author_deletes_own_message_and_hides_the_body(tmp_path) -> None:
     assert "秘密" not in prompt[-1]["content"]
 
 
+def test_bookmark_is_private_to_the_member(tmp_path) -> None:
+    store, module = _store(tmp_path)
+    room = store.create_room(
+        tenant_id="tenant-a", user_id="owner@example.jp", display_name="作成者", name="連絡"
+    )
+    store.add_member("tenant-a", "owner@example.jp", room["id"], "other@example.jp", "別の人")
+    message = store.post_message(
+        tenant_id="tenant-a",
+        user_id="other@example.jp",
+        display_name="別の人",
+        room_id=room["id"],
+        body="残しておきたい発言",
+    )
+    store.add_bookmark("tenant-a", "owner@example.jp", room["id"], message["id"])
+    store.add_bookmark("tenant-a", "owner@example.jp", room["id"], message["id"])
+    saved = store.list_bookmarks("tenant-a", "owner@example.jp")
+    assert len(saved) == 1
+    assert saved[0]["messageId"] == message["id"]
+    assert saved[0]["roomName"] == "連絡"
+    assert "残しておきたい" in saved[0]["preview"]
+    assert store.list_bookmarks("tenant-a", "other@example.jp") == []
+    with pytest.raises(module.TalkError) as raised:
+        store.add_bookmark("tenant-a", "stranger@example.jp", room["id"], message["id"])
+    assert raised.value.status == 404
+    store.remove_bookmark("tenant-a", "owner@example.jp", message["id"])
+    assert store.list_bookmarks("tenant-a", "owner@example.jp") == []
+
+
 def test_stamp_and_reaction_toggle(tmp_path) -> None:
     store, _module = _store(tmp_path)
     room = store.create_room(

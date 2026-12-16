@@ -112,6 +112,14 @@ class Store:
                     read_at TEXT NOT NULL,
                     PRIMARY KEY (room_id, user_id)
                 );
+                CREATE TABLE IF NOT EXISTS bookmarks (
+                    user_id TEXT NOT NULL,
+                    tenant_id TEXT NOT NULL,
+                    room_id TEXT NOT NULL,
+                    message_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (user_id, message_id)
+                );
                 CREATE TABLE IF NOT EXISTS proposals (
                     id TEXT PRIMARY KEY,
                     room_id TEXT NOT NULL,
@@ -830,6 +838,73 @@ class Store:
             if row is None:
                 raise TalkError(404, "提案が見つかりません")
             return self._proposal_public(row)
+
+    def add_bookmark(self, tenant_id: str, user_id: str, room_id: str, message_id: str) -> dict[str, Any]:
+        with self._connect() as conn:
+            if self._member_room(conn, tenant_id, user_id, room_id) is None:
+                raise TalkError(404, "部屋が見つかりません")
+            row = conn.execute(
+                "SELECT deleted_at FROM messages WHERE id = ? AND room_id = ?",
+                (message_id, room_id),
+            ).fetchone()
+            if row is None:
+                raise TalkError(404, "発言が見つかりません")
+            if row["deleted_at"]:
+                raise TalkError(409, "削除した発言はブックマークできません")
+            conn.execute(
+                """
+                INSERT INTO bookmarks (user_id, tenant_id, room_id, message_id, created_at)
+                VALUES (?,?,?,?,?)
+                ON CONFLICT(user_id, message_id) DO NOTHING
+                """,
+                (user_id, tenant_id, room_id, message_id, _now()),
+            )
+        return {"ok": True}
+
+    def remove_bookmark(self, tenant_id: str, user_id: str, message_id: str) -> dict[str, Any]:
+        with self._connect() as conn:
+            conn.execute(
+                "DELETE FROM bookmarks WHERE user_id = ? AND tenant_id = ? AND message_id = ?",
+                (user_id, tenant_id, message_id),
+            )
+        return {"ok": True}
+
+    def list_bookmarks(self, tenant_id: str, user_id: str) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT b.message_id, b.room_id, b.created_at, r.name AS room_name,
+                       m.author_name, m.body, m.kind, m.stamp_id, m.deleted_at
+                FROM bookmarks b
+                JOIN rooms r ON r.id = b.room_id AND r.tenant_id = ?
+                JOIN members mem ON mem.room_id = b.room_id AND mem.user_id = ?
+                JOIN messages m ON m.id = b.message_id AND m.room_id = b.room_id
+                WHERE b.user_id = ? AND b.tenant_id = ?
+                ORDER BY b.created_at DESC
+                """,
+                (tenant_id, user_id, user_id, tenant_id),
+            ).fetchall()
+        items = []
+        for row in rows:
+            deleted = bool(row["deleted_at"])
+            if deleted:
+                preview = "削除しました"
+            elif row["kind"] == "stamp":
+                preview = stamp_label(row["stamp_id"]) or "スタンプ"
+            else:
+                preview = str(row["body"] or "").replace("\n", " ").strip()[:80]
+            items.append(
+                {
+                    "messageId": row["message_id"],
+                    "roomId": row["room_id"],
+                    "roomName": row["room_name"],
+                    "authorName": row["author_name"],
+                    "preview": preview,
+                    "createdAt": row["created_at"],
+                    "deleted": deleted,
+                }
+            )
+        return items
 
     def _room_dir(self, room_id: str) -> Path:
         return Path(self.files_dir) / room_id

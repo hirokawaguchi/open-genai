@@ -342,6 +342,35 @@ async def react(room_id: str, message_id: str, request: Request) -> JSONResponse
     )
 
 
+@app.get("/bookmarks")
+def list_bookmarks(request: Request) -> JSONResponse:
+    err, tenant_id, user_id = _auth(request)
+    if err:
+        return err
+    return _call(lambda: {"bookmarks": get_store().list_bookmarks(tenant_id, user_id)})
+
+
+@app.post("/bookmarks")
+async def add_bookmark(request: Request) -> JSONResponse:
+    err, tenant_id, user_id = _auth(request)
+    if err:
+        return err
+    body = _json_body(await request.json())
+    return _call(
+        lambda: get_store().add_bookmark(
+            tenant_id, user_id, str(body.get("roomId") or ""), str(body.get("messageId") or "")
+        )
+    )
+
+
+@app.delete("/bookmarks/{message_id}")
+def remove_bookmark(message_id: str, request: Request) -> JSONResponse:
+    err, tenant_id, user_id = _auth(request)
+    if err:
+        return err
+    return _call(lambda: get_store().remove_bookmark(tenant_id, user_id, message_id))
+
+
 @app.delete("/rooms/{room_id}/messages/{message_id}")
 def delete_message(room_id: str, message_id: str, request: Request) -> JSONResponse:
     err, tenant_id, user_id = _auth(request)

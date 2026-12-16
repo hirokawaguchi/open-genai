@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react';
 import useSWR from 'swr';
 import { ApiError, teamApi, teamApiFetcher } from '@/lib/fetcher';
 import type {
+  TalkBookmark,
   TalkConfig,
   TalkDirectory,
   TalkMessage,
@@ -101,6 +102,14 @@ export const useTalkTeams = (enabled: boolean) => {
   return data?.teams ?? [];
 };
 
+export const useTalkBookmarks = (enabled: boolean) => {
+  const { data, error, isLoading, mutate } = useSWR<{ bookmarks: TalkBookmark[] }>(
+    enabled ? 'talk/bookmarks' : null,
+    teamApiFetcher,
+  );
+  return { bookmarks: data?.bookmarks ?? [], error, isLoading, mutate };
+};
+
 export const useTalkActions = () => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -150,6 +159,12 @@ export const useTalkActions = () => {
   const deleteMessage = (roomId: string, messageId: string) =>
     run(() => teamApi.delete(`talk/rooms/${roomId}/messages/${encodeURIComponent(messageId)}`));
 
+  const addBookmark = (roomId: string, messageId: string) =>
+    run(() => teamApi.post('talk/bookmarks', { roomId, messageId }));
+
+  const removeBookmark = (messageId: string) =>
+    run(() => teamApi.delete(`talk/bookmarks/${encodeURIComponent(messageId)}`));
+
   const send = (
     roomId: string,
     body: {
@@ -196,6 +211,8 @@ export const useTalkActions = () => {
     setBridge,
     deleteRoom,
     deleteMessage,
+    addBookmark,
+    removeBookmark,
     send,
     react,
     confirm,

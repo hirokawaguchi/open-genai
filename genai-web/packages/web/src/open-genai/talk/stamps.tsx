@@ -1,26 +1,26 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/dads/Button';
 import type { TalkStamp } from './types';
-import confirmed from './art/confirmed.jpg';
-import congrats from './art/congrats.jpg';
-import done from './art/done.jpg';
-import ganbare from './art/ganbare.jpg';
-import good from './art/good.jpg';
-import great from './art/great.jpg';
-import help from './art/help.jpg';
-import later from './art/later.jpg';
-import look from './art/look.jpg';
-import ok from './art/ok.jpg';
-import onit from './art/onit.jpg';
-import otsukare from './art/otsukare.jpg';
-import please from './art/please.jpg';
-import question from './art/question.jpg';
-import sorry from './art/sorry.jpg';
-import thanks from './art/thanks.jpg';
-import trouble from './art/trouble.jpg';
-import urgent from './art/urgent.jpg';
-import wait from './art/wait.jpg';
-import welcome from './art/welcome.jpg';
+import confirmed from './art/confirmed.png';
+import congrats from './art/congrats.png';
+import done from './art/done.png';
+import ganbare from './art/ganbare.png';
+import good from './art/good.png';
+import great from './art/great.png';
+import help from './art/help.png';
+import later from './art/later.png';
+import look from './art/look.png';
+import ok from './art/ok.png';
+import onit from './art/onit.png';
+import otsukare from './art/otsukare.png';
+import please from './art/please.png';
+import question from './art/question.png';
+import sorry from './art/sorry.png';
+import thanks from './art/thanks.png';
+import trouble from './art/trouble.png';
+import urgent from './art/urgent.png';
+import wait from './art/wait.png';
+import welcome from './art/welcome.png';
 
 const PICTURES: Record<string, string> = {
   ok,

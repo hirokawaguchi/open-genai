@@ -1,4 +1,6 @@
+import { Menu, MenuButton, MenuItem, MenuItems } from '@headlessui/react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useSearchParams } from 'react-router';
 import { AutoResizeTextarea } from '@/components/ui/AutoResizeTextarea';
 import { PageTitle } from '@/components/PageTitle';
 import { Button } from '@/components/ui/dads/Button';
@@ -20,13 +22,22 @@ import {
   type MentionTarget,
 } from './mentions';
 import { StampImage, StampMenu } from './stamps';
-import type { TalkAttachment, TalkMessage, TalkProposal, TalkReaction, TalkStamp } from './types';
+import type {
+  TalkAttachment,
+  TalkBookmark,
+  TalkMessage,
+  TalkProposal,
+  TalkReaction,
+  TalkRoom,
+  TalkStamp,
+} from './types';
 import { TalkFilePreview } from './TalkFilePreview';
 import {
   noteTyping,
   useTalkActions,
   useTalkConfig,
   useTalkDirectory,
+  useTalkBookmarks,
   useTalkMessages,
   useTalkPresence,
   useTalkRoom,
@@ -78,6 +89,85 @@ const reactionCounts = (reactions: TalkReaction[]) => {
   return [...counts.entries()].map(([stampId, count]) => ({ stampId, count }));
 };
 
+const AVATAR_TONES = [
+  'bg-blue-100 text-blue-900',
+  'bg-green-50 text-green-900',
+  'bg-yellow-100 text-yellow-900',
+  'bg-orange-100 text-orange-800',
+];
+
+const avatarMark = (name: string) => {
+  const trimmed = name.trim();
+  if (!trimmed) return '?';
+  if (/^[A-Za-z0-9]/.test(trimmed)) {
+    const letters = trimmed
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((word) => [...word][0] ?? '')
+      .join('');
+    return (letters || [...trimmed][0] || '?').toUpperCase();
+  }
+  return [...trimmed][0] ?? '?';
+};
+
+const messagePlain = (message: TalkMessage) => {
+  const text = message.kind === 'stamp' ? message.stampLabel || message.stampId : message.body.trim();
+  const files = message.attachments.map((file) => file.filename);
+  return [text, ...files].filter(Boolean).join('\n');
+};
+
+const quoteDraft = (message: TalkMessage) =>
+  messagePlain(message)
+    .split('\n')
+    .map((line) => `> ${line}`)
+    .join('\n');
+
+const leadingQuote = (body: string) => {
+  const lines = body.split('\n');
+  if (!lines[0]?.startsWith('> ') && lines[0] !== '>') return null;
+  const quoted: string[] = [];
+  let index = 0;
+  while (index < lines.length && (lines[index].startsWith('> ') || lines[index] === '>')) {
+    quoted.push(lines[index].startsWith('> ') ? lines[index].slice(2) : '');
+    index += 1;
+  }
+  if (lines[index] === '') index += 1;
+  const text = quoted.join('\n').trim();
+  if (!text) return null;
+  return { text, rest: lines.slice(index).join('\n') };
+};
+
+const talkMessageUrl = (roomId: string, messageId: string) => {
+  const url = new URL('/talk', window.location.origin);
+  url.searchParams.set('room', roomId);
+  url.searchParams.set('message', messageId);
+  return url.toString();
+};
+
+const avatarTone = (id: string) => {
+  let hash = 0;
+  for (const char of id) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  return AVATAR_TONES[hash % AVATAR_TONES.length];
+};
+
+const BUBBLE_RADIUS_MINE =
+  'rounded-tl-[1.25rem] rounded-tr-[1.25rem] rounded-bl-[1.25rem] rounded-br-[0.35rem]';
+const BUBBLE_RADIUS_OTHER =
+  'rounded-tl-[1.25rem] rounded-tr-[1.25rem] rounded-br-[1.25rem] rounded-bl-[0.35rem]';
+
+const TalkAvatar = ({ name, userId, agent }: { name: string; userId: string; agent: boolean }) => (
+  <span
+    className={`inline-flex size-9 shrink-0 items-center justify-center rounded-full font-bold leading-none ${
+      [...avatarMark(name)].length > 1 ? 'text-dns-14N-130' : 'text-std-16B-170'
+    } ${agent ? 'bg-blue-900 text-white' : avatarTone(userId || name)}`}
+    title={name}
+    aria-hidden={true}
+  >
+    {agent ? 'AI' : avatarMark(name)}
+  </span>
+);
+
 const KIND_LABEL: Record<TalkProposal['kind'], string> = {
   chosei_event: '日程調整を作る',
   ledger_row: '台帳に行を登録する',
@@ -86,14 +176,29 @@ const KIND_LABEL: Record<TalkProposal['kind'], string> = {
 };
 
 export const TalkPage = () => {
+  const [params, setParams] = useSearchParams();
+  const roomQuery = params.get('room');
+  const messageQuery = params.get('message');
   const { config, error: configError, isLoading } = useTalkConfig();
   const enabled = config?.enabled === true;
   const stamps = config?.stamps ?? [];
   const rooms = useTalkRooms(enabled);
+  const bookmarks = useTalkBookmarks(enabled);
   const actions = useTalkActions();
-  const [roomId, setRoomId] = useState<string | null>(null);
+  const [roomId, setRoomId] = useState<string | null>(roomQuery);
   const [creating, setCreating] = useState(false);
-  const activeId = roomId && rooms.rooms.some((room) => room.id === roomId) ? roomId : rooms.rooms[0]?.id ?? null;
+  const [bookmarksOpen, setBookmarksOpen] = useState(false);
+  const listed = (id: string | null) => (id && rooms.rooms.some((room) => room.id === id) ? id : null);
+  const activeId = listed(roomQuery) || listed(roomId) || (rooms.isLoading ? null : (rooms.rooms[0]?.id ?? null));
+  const focusMessageId = activeId && activeId === roomQuery ? messageQuery : null;
+
+  const openRoom = (nextRoomId: string, messageId?: string) => {
+    setRoomId(nextRoomId);
+    const next = new URLSearchParams();
+    next.set('room', nextRoomId);
+    if (messageId) next.set('message', messageId);
+    setParams(next, { replace: true });
+  };
 
   const refresh = async () => {
     await rooms.mutate();
@@ -107,6 +212,11 @@ export const TalkPage = () => {
         <p className='hidden min-w-0 flex-1 truncate text-dns-14N-130 text-solid-gray-600 lg:block'>
           エージェントへの指示は、登録するを押すまで各アプリに書きません。
         </p>
+        {enabled && (
+          <Button type='button' variant='outline' size='sm' onClick={() => setBookmarksOpen(true)}>
+            ブックマーク
+          </Button>
+        )}
         {enabled && (
           <Button type='button' variant='outline' size='sm' onClick={() => void refresh()}>
             更新
@@ -149,7 +259,7 @@ export const TalkPage = () => {
                     className={`block w-full px-3 py-2 text-left ${
                       room.id === activeId ? 'bg-blue-50' : 'hover:bg-solid-gray-50'
                     }`}
-                    onClick={() => setRoomId(room.id)}
+                    onClick={() => openRoom(room.id)}
                   >
                     <span className='flex items-center gap-2'>
                       <span className='min-w-0 flex-1 truncate text-std-16N-170 text-solid-gray-900'>{room.name}</span>
@@ -168,6 +278,7 @@ export const TalkPage = () => {
           {activeId ? (
             <RoomPane
               roomId={activeId}
+              focusMessageId={focusMessageId}
               stamps={stamps}
               bridgeEnabled={Boolean(config?.bridge?.enabled)}
               bridgeGateways={config?.bridge?.gateways ?? []}
@@ -183,6 +294,22 @@ export const TalkPage = () => {
         </div>
       )}
 
+      {bookmarksOpen && (
+        <BookmarkDialog
+          bookmarks={bookmarks.bookmarks}
+          busy={actions.busy}
+          onClose={() => setBookmarksOpen(false)}
+          onOpen={(item) => {
+            openRoom(item.roomId, item.messageId);
+            setBookmarksOpen(false);
+          }}
+          onRemove={async (messageId) => {
+            const done = await actions.removeBookmark(messageId);
+            if (done) await bookmarks.mutate();
+          }}
+        />
+      )}
+
       {creating && (
         <CreateRoom
           busy={actions.busy}
@@ -191,7 +318,7 @@ export const TalkPage = () => {
           onCreate={async (name, memberIds) => {
             const room = await actions.createRoom(name, memberIds);
             if (room) {
-              setRoomId(room.id);
+              openRoom(room.id);
               setCreating(false);
               await rooms.mutate();
             }
@@ -204,6 +331,7 @@ export const TalkPage = () => {
 
 const RoomPane = ({
   roomId,
+  focusMessageId,
   stamps,
   bridgeEnabled,
   bridgeGateways,
@@ -211,6 +339,7 @@ const RoomPane = ({
   onDeleted,
 }: {
   roomId: string;
+  focusMessageId: string | null;
   stamps: TalkStamp[];
   bridgeEnabled: boolean;
   bridgeGateways: string[];
@@ -219,6 +348,8 @@ const RoomPane = ({
 }) => {
   const roomState = useTalkRoom(roomId, true);
   const messages = useTalkMessages(roomId, true);
+  const roomList = useTalkRooms(true);
+  const bookmarks = useTalkBookmarks(true);
   const actions = useTalkActions();
   const teams = useTalkTeams(true);
   const [body, setBody] = useState('');
@@ -237,6 +368,8 @@ const RoomPane = ({
   const [nameDraft, setNameDraft] = useState('');
   const [linking, setLinking] = useState(false);
   const [bridgeDraft, setBridgeDraft] = useState('');
+  const [forwarding, setForwarding] = useState<TalkMessage | null>(null);
+  const [actionNote, setActionNote] = useState('');
   const { hint } = useSubmitKey();
   const { data: session } = useAuth();
   const room = roomState.room;
@@ -248,6 +381,7 @@ const RoomPane = ({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const stickRef = useRef(true);
+  const jumpedRef = useRef('');
   const sendingRef = useRef(false);
   const typingAt = useRef(0);
   const browserWindowRef = useRef<Window | null>(null);
@@ -288,6 +422,8 @@ const RoomPane = ({
     setWaitingAgent(false);
     setPreviewFile(null);
     setRenaming(false);
+    setForwarding(null);
+    setActionNote('');
   }, [roomId]);
 
   useEffect(() => {
@@ -299,9 +435,25 @@ const RoomPane = ({
   }, [body, roomId]);
 
   useLayoutEffect(() => {
+    if (focusMessageId) {
+      stickRef.current = false;
+      return;
+    }
     stickRef.current = true;
     scrollToLatest();
-  }, [roomId]);
+  }, [roomId, focusMessageId]);
+
+  useLayoutEffect(() => {
+    if (!focusMessageId) {
+      jumpedRef.current = '';
+      return;
+    }
+    const el = document.getElementById(`talk-msg-${focusMessageId}`);
+    if (!el || jumpedRef.current === focusMessageId) return;
+    jumpedRef.current = focusMessageId;
+    stickRef.current = false;
+    el.scrollIntoView({ block: 'center' });
+  }, [focusMessageId, messages.messages]);
 
   useLayoutEffect(() => {
     if (stickRef.current) scrollToLatest();
@@ -418,6 +570,69 @@ const RoomPane = ({
       el.focus();
       el.setSelectionRange(pos, pos);
     });
+  };
+
+  const noteAction = (text: string) => {
+    setActionNote(text);
+    window.setTimeout(() => setActionNote((current) => (current === text ? '' : current)), 2500);
+  };
+
+  const quoteMessage = (message: TalkMessage) => {
+    const quoted = quoteDraft(message);
+    if (!quoted.trim()) {
+      noteAction('引用できる本文がありません');
+      return;
+    }
+    const block = `${quoted}\n\n`;
+    setBody((current) => (current.trim() ? `${block}${current}` : block));
+    setCaret(block.length);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(block.length, block.length);
+    });
+  };
+
+  const copyText = async (text: string, done: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      noteAction(done);
+    } catch {
+      noteAction('コピーできませんでした');
+    }
+  };
+
+  const copyMessage = (message: TalkMessage) => {
+    const text = messagePlain(message);
+    if (!text) {
+      noteAction('コピーできる本文がありません');
+      return;
+    }
+    void copyText(text, 'コピーしました');
+  };
+
+  const copyMessageLink = (message: TalkMessage) => {
+    void copyText(talkMessageUrl(roomId, message.id), 'リンクをコピーしました');
+  };
+
+  const toggleBookmark = async (message: TalkMessage) => {
+    const saved = bookmarks.bookmarks.some((item) => item.messageId === message.id);
+    const done = saved
+      ? await actions.removeBookmark(message.id)
+      : await actions.addBookmark(roomId, message.id);
+    if (!done) return;
+    await bookmarks.mutate();
+    noteAction(saved ? 'ブックマークを外しました' : 'ブックマークに追加しました');
+  };
+
+  const forwardTo = async (target: TalkRoom) => {
+    if (!forwarding || target.id === roomId) return;
+    const text = [`${forwarding.authorName}さんの発言`, messagePlain(forwarding)].filter(Boolean).join('\n');
+    const sent = await actions.send(target.id, { body: text, mentionIds: [] });
+    if (!sent) return;
+    setForwarding(null);
+    noteAction(`「${target.name}」へ転送しました`);
   };
 
   return (
@@ -582,23 +797,31 @@ const RoomPane = ({
               const done = await actions.deleteMessage(roomId, message.id);
               if (done) await messages.mutate();
             }}
+            marked={message.id === focusMessageId}
+            bookmarked={bookmarks.bookmarks.some((item) => item.messageId === message.id)}
+            onQuote={() => quoteMessage(message)}
+            onCopy={() => copyMessage(message)}
+            onCopyLink={() => copyMessageLink(message)}
+            onBookmark={() => void toggleBookmark(message)}
+            onForward={() => setForwarding(message)}
             onOpen={openTalkLink}
             onPreview={setPreviewFile}
           />
         ))}
         {showPending && pending && (
-          <article className='rounded-8 border border-solid-gray-420 bg-white px-3 py-2'>
-            <p className='text-dns-14N-130 text-solid-gray-600'>自分</p>
-            {pending.body && <MessageText body={pending.body} targets={targets} onOpen={openTalkLink} />}
-            {pending.files.length > 0 && (
-              <ul className='m-0 mt-1 list-none p-0'>
-                {pending.files.map((name) => (
-                  <li key={name} className='text-dns-14N-130 text-solid-gray-700'>
-                    {name}
-                  </li>
-                ))}
-              </ul>
-            )}
+          <article className='ml-auto w-fit max-w-[min(32rem,75%)]' aria-label='送信中の自分の発言'>
+            <div className={`border border-green-600 bg-green-50 px-3 py-2 ${BUBBLE_RADIUS_MINE}`}>
+              {pending.body && <MessageBody body={pending.body} targets={targets} onOpen={openTalkLink} />}
+              {pending.files.length > 0 && (
+                <ul className='m-0 mt-1 list-none p-0'>
+                  {pending.files.map((name) => (
+                    <li key={name} className='text-dns-14N-130 text-solid-gray-700'>
+                      {name}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           </article>
         )}
         </div>
@@ -616,6 +839,11 @@ const RoomPane = ({
       {actions.error && (
         <p className='px-4 text-dns-14N-130 text-red-800' role='alert'>
           {actions.error}
+        </p>
+      )}
+      {actionNote && (
+        <p className='px-4 text-dns-14N-130 text-solid-gray-700' role='status'>
+          {actionNote}
         </p>
       )}
       <form
@@ -782,6 +1010,15 @@ const RoomPane = ({
         />
       )}
       <TalkFilePreview roomId={roomId} file={previewFile} onClose={() => setPreviewFile(null)} />
+      {forwarding && (
+        <ForwardDialog
+          rooms={roomList.rooms.filter((item) => item.id !== roomId)}
+          busy={actions.busy}
+          hasFiles={forwarding.attachments.length > 0}
+          onClose={() => setForwarding(null)}
+          onPick={(target) => void forwardTo(target)}
+        />
+      )}
     </section>
   );
 };
@@ -790,12 +1027,18 @@ const MessageText = ({
   body,
   targets,
   onOpen,
+  muted,
 }: {
   body: string;
   targets: MentionTarget[];
   onOpen: (url: string) => void;
+  muted?: boolean;
 }) => (
-  <p className='whitespace-pre-wrap text-std-16N-170 text-solid-gray-900'>
+  <p
+    className={`whitespace-pre-wrap break-words ${
+      muted ? 'text-dns-14N-130 text-solid-gray-700' : 'text-std-16N-170 text-solid-gray-900'
+    }`}
+  >
     {splitMentionText(body, targets).map((part, index) =>
       part.mention ? (
         <span key={index} className='font-bold text-blue-900'>
@@ -808,16 +1051,131 @@ const MessageText = ({
   </p>
 );
 
+const MessageBody = ({
+  body,
+  targets,
+  onOpen,
+}: {
+  body: string;
+  targets: MentionTarget[];
+  onOpen: (url: string) => void;
+}) => {
+  const quote = leadingQuote(body);
+  if (!quote) return <MessageText body={body} targets={targets} onOpen={onOpen} />;
+  return (
+    <div>
+      <blockquote className='mb-2 border-l-[3px] border-solid-gray-420 pl-2'>
+        <MessageText body={quote.text} targets={targets} onOpen={onOpen} muted />
+      </blockquote>
+      {quote.rest && <MessageText body={quote.rest} targets={targets} onOpen={onOpen} />}
+    </div>
+  );
+};
+
+const menuItemClass = (focus: boolean, danger = false) =>
+  `block w-full whitespace-nowrap px-3 py-1.5 text-left text-std-16N-170 ${
+    danger ? 'text-error-1' : 'text-solid-gray-900'
+  } ${focus ? 'bg-solid-gray-50' : 'bg-white'}`;
+
+const MessageMenu = ({
+  mine,
+  bookmarked,
+  onQuote,
+  onCopy,
+  onCopyLink,
+  onBookmark,
+  onForward,
+  onDelete,
+}: {
+  mine: boolean;
+  bookmarked: boolean;
+  onQuote: () => void;
+  onCopy: () => void;
+  onCopyLink: () => void;
+  onBookmark: () => void;
+  onForward: () => void;
+  onDelete: () => void;
+}) => (
+  <Menu as='div' className={`absolute top-0 z-10 ${mine ? 'right-full' : 'left-full'}`}>
+    <MenuButton
+      type='button'
+      aria-label='発言の操作'
+      className='pointer-events-none inline-flex size-7 items-center justify-center rounded-full border border-solid-gray-420 bg-white text-solid-gray-700 opacity-0 shadow-sm group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 focus-visible:opacity-100 data-open:pointer-events-auto data-open:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100'
+    >
+      <svg className='size-5' viewBox='0 -960 960 960' aria-hidden={true}>
+        <path d='M480-360 280-560h400L480-360Z' fill='currentColor' />
+      </svg>
+    </MenuButton>
+    <MenuItems
+      modal={false}
+      anchor={mine ? 'bottom end' : 'bottom start'}
+      className='z-50 w-52 rounded-8 border border-solid-gray-420 bg-white py-1 shadow-lg [--anchor-gap:4px] focus:outline-hidden'
+    >
+      <MenuItem>
+        {({ focus }) => (
+          <button type='button' className={menuItemClass(focus)} onClick={onQuote}>
+            引用
+          </button>
+        )}
+      </MenuItem>
+      <MenuItem>
+        {({ focus }) => (
+          <button type='button' className={menuItemClass(focus)} onClick={onCopy}>
+            コピー
+          </button>
+        )}
+      </MenuItem>
+      <MenuItem>
+        {({ focus }) => (
+          <button type='button' className={menuItemClass(focus)} onClick={onForward}>
+            転送
+          </button>
+        )}
+      </MenuItem>
+      <MenuItem>
+        {({ focus }) => (
+          <button type='button' className={menuItemClass(focus)} onClick={onBookmark}>
+            {bookmarked ? 'ブックマークを外す' : 'ブックマークに追加'}
+          </button>
+        )}
+      </MenuItem>
+      <MenuItem>
+        {({ focus }) => (
+          <button type='button' className={menuItemClass(focus)} onClick={onCopyLink}>
+            リンクをコピー
+          </button>
+        )}
+      </MenuItem>
+      {mine && (
+        <MenuItem>
+          {({ focus }) => (
+            <button type='button' className={`${menuItemClass(focus, true)} border-t border-solid-gray-420`} onClick={onDelete}>
+              メッセージを削除
+            </button>
+          )}
+        </MenuItem>
+      )}
+    </MenuItems>
+  </Menu>
+);
+
 const Message = ({
   message,
   stamps,
   targets,
   teams,
   busy,
+  marked,
+  bookmarked,
   onReact,
   onConfirm,
   onCancel,
   onDelete,
+  onQuote,
+  onCopy,
+  onCopyLink,
+  onBookmark,
+  onForward,
   onOpen,
   onPreview,
 }: {
@@ -826,105 +1184,134 @@ const Message = ({
   targets: MentionTarget[];
   teams: { teamId: string; teamName: string }[];
   busy: boolean;
+  marked: boolean;
+  bookmarked: boolean;
   onReact: (stampId: string) => Promise<void>;
   onConfirm: (payload: Record<string, unknown>) => Promise<void>;
   onCancel: () => Promise<void>;
   onDelete: () => Promise<void>;
+  onQuote: () => void;
+  onCopy: () => void;
+  onCopyLink: () => void;
+  onBookmark: () => void;
+  onForward: () => void;
   onOpen: (url: string) => void;
   onPreview: (file: TalkAttachment) => void;
 }) => {
   if (message.deleted) {
-    return <p className='text-dns-14N-130 text-solid-gray-500'>削除しました</p>;
+    return (
+      <p id={`talk-msg-${message.id}`} className='py-1 text-center text-dns-14N-130 text-solid-gray-500'>
+        削除しました
+      </p>
+    );
+  }
+  if (message.kind === 'system') {
+    return (
+      <p
+        id={`talk-msg-${message.id}`}
+        className='mx-auto max-w-[32rem] py-1 text-center text-dns-14N-130 text-solid-gray-600'
+      >
+        {message.body}
+      </p>
+    );
   }
   const written = new Set(mentionIdsIn(message.body, targets));
   const missing = message.mentions.filter((id) => !written.has(id));
-  const tone =
-    message.kind === 'agent'
-      ? 'bg-blue-50'
-      : message.kind === 'system'
-        ? 'bg-solid-gray-50'
-        : 'bg-white';
+  const mine = Boolean(message.mine);
+  const agent = message.kind === 'agent';
+  const wide = Boolean(message.proposal);
+  const tone = mine
+    ? 'border-green-600 bg-green-50'
+    : agent
+      ? 'border-solid-gray-420 bg-blue-50'
+      : 'border-solid-gray-420 bg-white';
   return (
-    <article className={`rounded-8 border border-solid-gray-420 px-3 py-2 ${tone}`}>
-      <div className='flex items-start justify-between gap-2'>
-        <p className='text-dns-14N-130 text-solid-gray-600'>
+    <article
+      id={`talk-msg-${message.id}`}
+      className={`group relative hover:z-10 focus-within:z-10 ${marked ? 'rounded-8 ring-2 ring-yellow-300' : ''} ${
+        wide ? 'w-full max-w-[min(42rem,90%)]' : 'w-fit max-w-[min(32rem,75%)]'
+      } ${mine ? 'ml-auto' : ''}`}
+    >
+      {!mine && (
+        <p className='mb-1 ml-11 text-dns-14N-130 text-solid-gray-600'>
           {message.authorName}
           {message.bridged && <span className='ml-2 text-solid-gray-500'>ほかのチャット</span>}
         </p>
-        {message.mine && (
-          <button
-            type='button'
-            className='inline-flex size-8 shrink-0 items-center justify-center rounded-8 text-solid-gray-700 hover:bg-solid-gray-50'
-            aria-label='削除'
-            title='削除'
-            onClick={() => void onDelete()}
-          >
-            <svg className='size-6 shrink-0' viewBox='0 -960 960 960' aria-hidden={true}>
-              <path
-                d='M280-120q-33 0-56.5-23.5T200-200v-520h-40v-80h200v-40h240v40h200v80h-40v520q0 33-23.5 56.5T680-120H280Zm400-600H280v520h400v-520ZM360-280h80v-360h-80v360Zm160 0h80v-360h-80v360ZM280-720v520-520Z'
-                fill='currentColor'
-              />
-            </svg>
-          </button>
-        )}
-      </div>
-      {missing.length > 0 && (
-        <p className='text-std-16N-170 font-bold text-blue-900'>
-          {missing
-            .map((id) => `@${targets.find((target) => target.id === id)?.label || id}`)
-            .join(' ')}
-        </p>
       )}
-      {message.kind === 'stamp' ? (
-        <figure className='mt-1'>
-          <StampImage id={message.stampId} className='h-24 w-24' />
-          <figcaption className='text-dns-14N-130 text-solid-gray-700'>{message.stampLabel}</figcaption>
-        </figure>
-      ) : (
-        <MessageText body={message.body} targets={targets} onOpen={onOpen} />
-      )}
-      {message.attachments.length > 0 && (
-        <ul className='mt-1'>
-          {message.attachments.map((file) => (
-            <li key={file.id}>
-              <button
-                type='button'
-                className='text-dns-14N-130 text-blue-900 underline'
-                onClick={() => onPreview(file)}
-              >
-                {file.filename}
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      {(message.reactions.length > 0 || message.kind !== 'system') && (
-        <div className='mt-2 flex flex-wrap items-center gap-2'>
-          {reactionCounts(message.reactions).map((reaction) => {
-            const label = stamps.find((stamp) => stamp.id === reaction.stampId)?.label || reaction.stampId;
-            return (
-              <span key={reaction.stampId} className='inline-flex items-center gap-0.5' title={label}>
-                <StampImage id={reaction.stampId} className='block h-8 w-8' />
-                {reaction.count > 1 && (
-                  <span className='text-dns-14N-130 text-solid-gray-700'>{reaction.count}</span>
-                )}
-              </span>
-            );
-          })}
-          {message.kind !== 'system' && (
-            <StampMenu stamps={stamps} disabled={busy} onPick={(stampId) => void onReact(stampId)} />
+      <div className='flex items-start gap-2'>
+        {!mine && <TalkAvatar name={message.authorName} userId={message.authorId} agent={agent} />}
+        <div
+          className={`relative min-w-0 border px-3 py-2 ${wide ? 'w-full flex-1' : 'w-fit max-w-full'} ${tone} ${
+            mine ? BUBBLE_RADIUS_MINE : BUBBLE_RADIUS_OTHER
+          }`}
+        >
+          {!mine && (
+            <span
+              aria-hidden={true}
+              className={`absolute -left-1.5 top-3 size-3 rotate-45 border-b border-l ${tone}`}
+            />
+          )}
+          {missing.length > 0 && (
+            <p className='text-std-16N-170 font-bold text-blue-900'>
+              {missing.map((id) => `@${targets.find((target) => target.id === id)?.label || id}`).join(' ')}
+            </p>
+          )}
+          {message.kind === 'stamp' ? (
+            <figure>
+              <StampImage id={message.stampId} className='h-24 w-24' />
+              <figcaption className='text-dns-14N-130 text-solid-gray-700'>{message.stampLabel}</figcaption>
+            </figure>
+          ) : (
+            <MessageBody body={message.body} targets={targets} onOpen={onOpen} />
+          )}
+          <MessageMenu
+            mine={mine}
+            bookmarked={bookmarked}
+            onQuote={onQuote}
+            onCopy={onCopy}
+            onCopyLink={onCopyLink}
+            onBookmark={onBookmark}
+            onForward={onForward}
+            onDelete={() => void onDelete()}
+          />
+          {message.attachments.length > 0 && (
+            <ul className='mt-1'>
+              {message.attachments.map((file) => (
+                <li key={file.id}>
+                  <button
+                    type='button'
+                    className='text-dns-14N-130 text-blue-900 underline'
+                    onClick={() => onPreview(file)}
+                  >
+                    {file.filename}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {message.proposal && (
+            <ProposalCard
+              proposal={message.proposal}
+              teams={teams}
+              busy={busy}
+              onConfirm={onConfirm}
+              onCancel={onCancel}
+            />
           )}
         </div>
-      )}
-      {message.proposal && (
-        <ProposalCard
-          proposal={message.proposal}
-          teams={teams}
-          busy={busy}
-          onConfirm={onConfirm}
-          onCancel={onCancel}
-        />
-      )}
+      </div>
+      <div className={`mt-1 flex flex-wrap items-center gap-2 ${mine ? 'justify-end' : 'ml-11'}`}>
+        {reactionCounts(message.reactions).map((reaction) => {
+          const label = stamps.find((stamp) => stamp.id === reaction.stampId)?.label || reaction.stampId;
+          return (
+            <span key={reaction.stampId} className='inline-flex items-center gap-0.5' title={label}>
+              <StampImage id={reaction.stampId} className='block h-8 w-8' />
+              {reaction.count > 1 && <span className='text-dns-14N-130 text-solid-gray-700'>{reaction.count}</span>}
+            </span>
+          );
+        })}
+        <StampMenu stamps={stamps} disabled={busy} onPick={(stampId) => void onReact(stampId)} />
+      </div>
     </article>
   );
 };
@@ -1094,6 +1481,101 @@ const CreateRoom = ({
     </div>
   );
 };
+
+const BookmarkDialog = ({
+  bookmarks,
+  busy,
+  onClose,
+  onOpen,
+  onRemove,
+}: {
+  bookmarks: TalkBookmark[];
+  busy: boolean;
+  onClose: () => void;
+  onOpen: (item: TalkBookmark) => void;
+  onRemove: (messageId: string) => void;
+}) => (
+  <div className='absolute inset-0 z-20 flex items-start justify-center bg-black/30 p-6' role='dialog' aria-label='ブックマーク'>
+    <div className='w-full max-w-lg rounded-8 border border-solid-gray-420 bg-white p-4'>
+      <p className='text-std-16B-170 text-solid-gray-900'>ブックマーク</p>
+      {bookmarks.length === 0 ? (
+        <p className='mt-3 text-std-16N-170 text-solid-gray-700'>ブックマークはまだありません。</p>
+      ) : (
+        <ul className='mt-3 max-h-80 overflow-y-auto'>
+          {bookmarks.map((item) => (
+            <li key={item.messageId} className='flex items-start gap-2 border-b border-solid-gray-420 py-2'>
+              <button type='button' className='min-w-0 flex-1 text-left' onClick={() => onOpen(item)}>
+                <span className='block truncate text-dns-14N-130 text-solid-gray-600'>
+                  {item.roomName} · {item.authorName}
+                </span>
+                <span className='block truncate text-std-16N-170 text-solid-gray-900'>{item.preview}</span>
+              </button>
+              <button
+                type='button'
+                className='shrink-0 px-2 py-1 text-dns-14N-130 text-solid-gray-700 hover:underline disabled:opacity-50'
+                disabled={busy}
+                onClick={() => onRemove(item.messageId)}
+              >
+                外す
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className='mt-3'>
+        <Button type='button' variant='outline' size='sm' onClick={onClose}>
+          閉じる
+        </Button>
+      </div>
+    </div>
+  </div>
+);
+
+const ForwardDialog = ({
+  rooms,
+  busy,
+  hasFiles,
+  onClose,
+  onPick,
+}: {
+  rooms: TalkRoom[];
+  busy: boolean;
+  hasFiles: boolean;
+  onClose: () => void;
+  onPick: (room: TalkRoom) => void;
+}) => (
+  <div className='absolute inset-0 z-20 flex items-start justify-center bg-black/30 p-6' role='dialog' aria-label='転送'>
+    <div className='w-full max-w-md rounded-8 border border-solid-gray-420 bg-white p-4'>
+      <p className='text-std-16B-170 text-solid-gray-900'>転送先の部屋</p>
+      {hasFiles && (
+        <p className='mt-2 text-dns-14N-130 text-solid-gray-700'>添付ファイルそのものは送らず、ファイル名だけを添えます。</p>
+      )}
+      {rooms.length === 0 ? (
+        <p className='mt-3 text-std-16N-170 text-solid-gray-700'>ほかの部屋がありません。</p>
+      ) : (
+        <ul className='mt-3 max-h-64 overflow-y-auto'>
+          {rooms.map((room) => (
+            <li key={room.id}>
+              <button
+                type='button'
+                className='block w-full rounded-8 px-3 py-2 text-left text-std-16N-170 text-solid-gray-900 hover:bg-solid-gray-50 disabled:opacity-50'
+                disabled={busy}
+                onClick={() => onPick(room)}
+              >
+                {room.name}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className='mt-3'>
+        <Button type='button' variant='outline' size='sm' onClick={onClose}>
+          閉じる
+        </Button>
+      </div>
+    </div>
+  </div>
+);
 
 const MembersDialog = ({
   roomId,
