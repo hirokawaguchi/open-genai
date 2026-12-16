@@ -1,4 +1,5 @@
 pytest==9.0.3
+fastapi==0.139.0
 httpx==0.28.1
 cryptography==50.0.1
 pypdf==6.21.4
