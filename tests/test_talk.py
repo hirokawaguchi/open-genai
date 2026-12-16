@@ -414,6 +414,64 @@ def test_only_the_creator_can_rename_a_room(tmp_path) -> None:
     assert empty.value.status == 400
 
 
+def test_participation_view_keeps_answers_and_drops_the_guest_token() -> None:
+    listed = talk_agent.chosei_list_view(
+        {
+            "events": [
+                {
+                    "id": "event-1",
+                    "title": "打ち合わせ",
+                    "description": "",
+                    "guest_token": "secret-token",
+                    "public_url": "https://example.jp/e/secret-token",
+                }
+            ]
+        }
+    )
+    assert "secret-token" not in listed
+    assert "event-1" in listed
+    assert talk_agent.chosei_event_id("event-1/../../other") == ""
+
+    view = talk_agent.participation_view(
+        {
+            "event": {"id": "event-1", "title": "打ち合わせ", "guest_token": "secret-token"},
+            "dates": [
+                {"id": "date-1", "date_time": "2026-12-17T10:00:00", "end_time": None, "is_all_day": False}
+            ],
+            "responses": [
+                {
+                    "participant_name": "川口",
+                    "participant_user_id": "user-1",
+                    "event_date_id": "date-1",
+                    "status": "ok",
+                },
+                {
+                    "participant_name": "佐藤",
+                    "participant_user_id": "user-2",
+                    "event_date_id": "date-1",
+                    "status": "ng",
+                },
+            ],
+        }
+    )
+    encoded = str(view)
+    assert "secret-token" not in encoded
+    assert "user-1" not in encoded
+    assert view["dates"][0]["answers"] == [
+        {"name": "川口", "status": "参加できる"},
+        {"name": "佐藤", "status": "参加できない"},
+    ]
+    assert view["lines"] == ["2026-12-17 10:00 川口は参加できる、佐藤は参加できない"]
+    empty = talk_agent.participation_view(
+        {
+            "event": {"id": "event-2", "title": "打ち合わせ"},
+            "dates": [{"id": "date-2", "date_time": "2026-12-17T09:00:00+09:00", "is_all_day": False}],
+            "responses": [],
+        }
+    )
+    assert empty["lines"] == ["2026-12-17 09:00 まだ回答はありません"]
+
+
 def test_office_preview_reads_xlsx_cells() -> None:
     preview = load_service_module("talk-app/app/preview.py")
     import openpyxl

@@ -22,7 +22,7 @@ WRITE_TOOLS = {
     "propose_task_issue": "task_issue",
     "propose_notebook": "notebook_source",
 }
-READ_TOOLS = {"list_chosei_events", "list_ledgers", "get_ledger"}
+READ_TOOLS = {"list_chosei_events", "get_chosei_event", "list_ledgers", "get_ledger"}
 STOPPED = {
     "chosei_event": "日程調整は止まっています。登録していません。",
     "ledger_row": "台帳は止まっています。登録していません。",
@@ -40,6 +40,11 @@ _SYSTEM = (
     "対応する propose ツールで提案するだけです。登録した、と書かないでください。"
     "削除、台帳の定義変更、メール送信、フォームの提出はしません。"
     "道具は一回に一つです。読む道具の結果を見てから、必要なら提案します。"
+    "参加状況を聞かれたら list_chosei_events を呼び、返った lines だけを根拠に答えてください。"
+    "件名が多少違っても、近い日程は答えてください。"
+    "lines が「まだ回答はありません」なら、その候補日時とともに、まだ回答が無いと書いてください。"
+    "見られる日程が無いときだけ、確認できないと書いてください。"
+    "部屋に残っている以前の「確認できません」は使わないでください。"
 )
 
 TOOLS: list[dict[str, Any]] = [
@@ -47,8 +52,21 @@ TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "list_chosei_events",
-            "description": "この利用者が見られる日程調整の一覧を読む",
+            "description": "見られる日程の件名と、候補日ごとの参加状況を読む。回答が無い日は「まだ回答はありません」",
             "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_chosei_event",
+            "description": "見られる日程の参加状況を読む。eventId は一覧の id",
+            "parameters": {
+                "type": "object",
+                "properties": {"eventId": {"type": "string"}},
+                "required": ["eventId"],
+                "additionalProperties": False,
+            },
         },
     },
     {
@@ -505,6 +523,100 @@ async def complete_chat(
         return data["choices"][0]["message"]
     except (KeyError, IndexError, TypeError) as exc:
         raise RuntimeError("モデルの応答を読めませんでした") from exc
+
+
+_CHOSEI_STATUS = {"ok": "参加できる", "maybe": "未定", "ng": "参加できない"}
+
+
+def chosei_event_id(raw: Any) -> str:
+    event_id = str(raw or "").strip()
+    if not event_id or "/" in event_id or len(event_id) > 80:
+        return ""
+    return event_id
+
+
+def chosei_list_view(payload: Any) -> str:
+    """一覧から、件名と ID だけを残す。参加用のトークンは渡さない。"""
+    events = payload.get("events") if isinstance(payload, dict) else None
+    if not isinstance(events, list):
+        return ""
+    slim = []
+    for item in events:
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        slim.append(
+            {
+                "id": item.get("id"),
+                "title": item.get("title") or "",
+                "description": item.get("description") or "",
+                "created_at": item.get("created_at"),
+            }
+        )
+    return json.dumps({"events": slim}, ensure_ascii=False)
+
+
+def participation_view(detail: Any) -> dict[str, Any]:
+    """日程の詳細から、候補日ごとの回答だけを残す。"""
+    event = detail.get("event") if isinstance(detail, dict) and isinstance(detail.get("event"), dict) else {}
+    dates = detail.get("dates") if isinstance(detail, dict) and isinstance(detail.get("dates"), list) else []
+    responses = (
+        detail.get("responses") if isinstance(detail, dict) and isinstance(detail.get("responses"), list) else []
+    )
+    by_date: dict[str, list[dict[str, str]]] = {}
+    for row in responses:
+        if not isinstance(row, dict):
+            continue
+        status = str(row.get("status") or "")
+        by_date.setdefault(str(row.get("event_date_id") or ""), []).append(
+            {
+                "name": str(row.get("participant_name") or ""),
+                "status": _CHOSEI_STATUS.get(status, status),
+            }
+        )
+    rows = []
+    lines = []
+    for item in dates:
+        if not isinstance(item, dict):
+            continue
+        answers = by_date.get(str(item.get("id") or ""), [])
+        rows.append(
+            {
+                "date": item.get("date_time"),
+                "end": item.get("end_time"),
+                "allDay": bool(item.get("is_all_day")),
+                "answers": answers,
+            }
+        )
+        lines.append(_participation_line(item, answers))
+    return {
+        "id": event.get("id"),
+        "title": event.get("title") or "",
+        "description": event.get("description") or "",
+        "dates": rows,
+        "lines": lines,
+    }
+
+
+def _clock(raw: Any) -> str:
+    text = str(raw or "").replace("T", " ")
+    for mark in ("+", "Z"):
+        if mark in text:
+            text = text.split(mark, 1)[0]
+    return text[:16]
+
+
+def _participation_line(item: dict[str, Any], answers: list[dict[str, str]]) -> str:
+    if item.get("is_all_day"):
+        when = str(item.get("date_time") or "")[:10] + " 終日"
+    else:
+        when = _clock(item.get("date_time"))
+        end = _clock(item.get("end_time")) if item.get("end_time") else ""
+        if end:
+            when = f"{when}から{end[11:] if end[:10] == when[:10] else end}"
+    named = [f"{row['name']}は{row['status']}" for row in answers if row.get("name")]
+    if not named:
+        return f"{when} まだ回答はありません"
+    return f"{when} " + "、".join(named)
 
 
 def service_base(url: str) -> str:

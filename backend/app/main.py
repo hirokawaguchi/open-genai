@@ -13960,12 +13960,66 @@ async def _talk_agent_reply_body(
                 err, service_headers = _chosei_headers(request)
                 if err:
                     return "日程調整を読めませんでした。"
+                base = talk_agent.service_base(CHOSEI_APP_URL)
                 async with httpx.AsyncClient(timeout=30.0) as client:
-                    res = await client.get(
-                        talk_agent.service_base(CHOSEI_APP_URL) + "/events",
-                        headers=service_headers,
-                    )
-                return _talk_read_text(res)
+                    res = await client.get(base + "/events", headers=service_headers)
+                    if res.status_code >= 400:
+                        return _talk_read_text(res)
+                    try:
+                        listed_events = res.json().get("events") or []
+                    except ValueError:
+                        return "日程調整を読めませんでした。"
+                    summaries = []
+                    for item in listed_events[:8]:
+                        event_id = talk_agent.chosei_event_id(
+                            item.get("id") if isinstance(item, dict) else ""
+                        )
+                        if not event_id:
+                            continue
+                        detail_res = await client.get(
+                            base + f"/events/{event_id}", headers=service_headers
+                        )
+                        if detail_res.status_code >= 400:
+                            continue
+                        try:
+                            summaries.append(talk_agent.participation_view(detail_res.json()))
+                        except ValueError:
+                            continue
+                if not summaries:
+                    return "見られる日程はありません。"
+                return json.dumps({"events": summaries}, ensure_ascii=False)
+            if name == "get_chosei_event":
+                event_id = talk_agent.chosei_event_id(args.get("eventId"))
+                if not event_id:
+                    return "日程の ID がありません。"
+                if not await _talk_up(talk_agent.service_base(CHOSEI_APP_URL)):
+                    return "日程調整は止まっています。"
+                err, service_headers = _chosei_headers(request)
+                if err:
+                    return "日程調整を読めませんでした。"
+                base = talk_agent.service_base(CHOSEI_APP_URL)
+                async with httpx.AsyncClient(timeout=30.0) as client:
+                    listed_res = await client.get(base + "/events", headers=service_headers)
+                    if listed_res.status_code >= 400:
+                        return _talk_read_text(listed_res)
+                    try:
+                        visible = {
+                            str(item.get("id") or "")
+                            for item in (listed_res.json().get("events") or [])
+                            if isinstance(item, dict)
+                        }
+                    except ValueError:
+                        return "日程調整を読めませんでした。"
+                    if event_id not in visible:
+                        return "その日程は見られません。"
+                    res = await client.get(base + f"/events/{event_id}", headers=service_headers)
+                if res.status_code >= 400:
+                    return _talk_read_text(res)
+                try:
+                    detail = res.json()
+                except ValueError:
+                    return "日程調整を読めませんでした。"
+                return json.dumps(talk_agent.participation_view(detail), ensure_ascii=False)
             if name == "list_ledgers":
                 if not await _talk_up(talk_agent.service_base(LEDGER_APP_URL)):
                     return "台帳は止まっています。"

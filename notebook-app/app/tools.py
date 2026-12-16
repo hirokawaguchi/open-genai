@@ -27,6 +27,8 @@ FLOW_TOOLS = (
     "open_draft",
     "write_office_draft",
     "propose_schedule",
+    "list_chosei_events",
+    "get_chosei_event",
 )
 _CITE_NUM = re.compile(r"\[(\d+)\]")
 
@@ -820,6 +822,28 @@ async def _propose_schedule(ctx: ToolContext, args: dict[str, Any]) -> str:
     )
 
 
+def _forward_headers(ctx: ToolContext) -> dict[str, str]:
+    return {
+        key: value
+        for key, value in (ctx.forward_headers or {}).items()
+        if key.lower().startswith("x-")
+    }
+
+
+async def _list_chosei_events(ctx: ToolContext, _args: dict[str, Any]) -> str:
+    events, err = await schedule.list_events(_forward_headers(ctx))
+    if err:
+        return json.dumps({"error": err}, ensure_ascii=False)
+    return json.dumps({"events": events}, ensure_ascii=False)
+
+
+async def _get_chosei_event(ctx: ToolContext, args: dict[str, Any]) -> str:
+    view, err = await schedule.read_participation(_forward_headers(ctx), args.get("eventId"))
+    if err or view is None:
+        return json.dumps({"error": err or "日程調整を読めませんでした。"}, ensure_ascii=False)
+    return json.dumps(view, ensure_ascii=False)
+
+
 async def _list_items(ctx: ToolContext, _args: dict[str, Any]) -> str:
     detail = store.get_session(ctx.session_id, ctx.user_id)
     if not detail:
@@ -991,6 +1015,8 @@ _HANDLERS: dict[str, Callable[[ToolContext, dict[str, Any]], Awaitable[str]]] = 
     "open_draft": _open_draft,
     "write_office_draft": _write_office_draft,
     "propose_schedule": _propose_schedule,
+    "list_chosei_events": _list_chosei_events,
+    "get_chosei_event": _get_chosei_event,
     "knowledge_list_tags": _knowledge_list_tags,
     "knowledge_list_docs": _knowledge_list_docs,
     "knowledge_search": _knowledge_search,
@@ -1209,6 +1235,26 @@ _SPECS: list[dict[str, Any]] = [
                     },
                 },
                 "required": ["title", "dates"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_chosei_events",
+            "description": "見られる日程の件名と、候補日ごとの参加状況を読む。回答が無い日は「まだ回答はありません」。",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_chosei_event",
+            "description": "見られる日程の参加状況を読む。eventId は一覧の id。一覧に無い日程は読まない。",
+            "parameters": {
+                "type": "object",
+                "properties": {"eventId": {"type": "string"}},
+                "required": ["eventId"],
             },
         },
     },

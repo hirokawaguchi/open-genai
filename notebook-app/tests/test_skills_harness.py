@@ -329,6 +329,8 @@ def test_sample_clock_and_allowed_tools():
         "open_draft",
         "write_office_draft",
         "propose_schedule",
+        "list_chosei_events",
+        "get_chosei_event",
     ]
     assert extras == []
 
