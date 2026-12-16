@@ -95,7 +95,7 @@ Linux + NVIDIA GPU 機（例: **NVIDIA DGX Spark**）でも動作します。
 | `notebook-app/` | ノートブック（標準起動。資料を構造化して項目・対話・ヒアリングシート Excel を作る。詳細は [`docs/notebook.md`](docs/notebook.md)） |
 | `budget-app/` | 自治体予算（オプション・`profiles: ["budget"]`。市区町村の普通会計決算。詳細は [`budget-app/README.md`](budget-app/README.md)） |
 | `mail-app/` | メール（オプション・`profiles: ["mail"]`。IMAP / SMTP と右側チャット。詳細は [`docs/mail.md`](docs/mail.md)） |
-| `talk-app/` | トーク（オプション・`profiles: ["talk"]`。部屋とエージェント。詳細は [`docs/talk.md`](docs/talk.md)） |
+| `talk-app/` | トーク（オプション・`profiles: ["talk"]`。部屋とエージェント。ほかのチャットは `profiles: ["bridge"]` の Matterbridge。詳細は [`docs/talk.md`](docs/talk.md)） |
 | `ssh-app/` | Web SSH 端末（オプション・`profiles: ["ssh"]`。詳細は [`docs/ssh.md`](docs/ssh.md)） |
 | `browser-app/` | Web ブラウザ（オプション・`profiles: ["browser"]`。サーバ上の Chromium。詳細は [`docs/browser.md`](docs/browser.md)） |
 | `sengoku-app/` | 戦国国取り（お遊びのシミュレーションゲーム。オプション・`profiles: ["sengoku"]`。詳細は [`docs/sengoku.md`](docs/sengoku.md)） |

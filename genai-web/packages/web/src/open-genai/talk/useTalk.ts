@@ -138,6 +138,13 @@ export const useTalkActions = () => {
         .then((res) => res.data.room),
     );
 
+  const setBridge = (roomId: string, gateway: string) =>
+    run(() =>
+      teamApi
+        .post<{ room: TalkRoom }>(`talk/rooms/${roomId}/bridge`, { gateway })
+        .then((res) => res.data.room),
+    );
+
   const deleteRoom = (roomId: string) => run(() => teamApi.delete(`talk/rooms/${roomId}`));
 
   const deleteMessage = (roomId: string, messageId: string) =>
@@ -186,6 +193,7 @@ export const useTalkActions = () => {
     addMember,
     removeMember,
     renameRoom,
+    setBridge,
     deleteRoom,
     deleteMessage,
     send,

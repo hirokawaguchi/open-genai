@@ -13752,6 +13752,8 @@ def _talk_action(method: str, suffix: str) -> str:
         return "talk.room.rename"
     if method == "DELETE" and path.count("/") == 2 and path.startswith("/rooms/"):
         return "talk.room.delete"
+    if method == "POST" and path.endswith("/bridge") and path.startswith("/rooms/"):
+        return "talk.room.bridge"
     if method == "POST" and path.endswith("/members") and path.startswith("/rooms/"):
         return "talk.member.add"
     if method == "DELETE" and "/members/" in path:
@@ -13787,6 +13789,9 @@ def _talk_detail(action: str, suffix: str, data: dict[str, Any], payload: dict[s
         return f"room={room_id} kind={proposal.get('kind') or ''}"
     if action in {"talk.room.delete", "talk.room.rename"}:
         return f"room={room_id}"
+    if action == "talk.room.bridge":
+        room = payload.get("room") if isinstance(payload.get("room"), dict) else {}
+        return f"room={room_id} gateway={room.get('bridgeGateway') or ''}"
     return ""
 
 

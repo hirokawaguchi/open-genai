@@ -1,8 +1,14 @@
 export type TalkStamp = { id: string; label: string };
 
+export type TalkBridgeConfig = {
+  enabled?: boolean;
+  gateways?: string[];
+};
+
 export type TalkConfig = {
   enabled: boolean;
   stamps?: TalkStamp[];
+  bridge?: TalkBridgeConfig;
   error?: string;
 };
 
@@ -13,6 +19,7 @@ export type TalkRoom = {
   name: string;
   creatorId: string;
   createdAt: string;
+  bridgeGateway?: string;
   memberCount?: number;
   unread?: number;
   preview?: string;
@@ -55,6 +62,7 @@ export type TalkMessage = {
   reactions: TalkReaction[];
   attachments: TalkAttachment[];
   proposal: TalkProposal | null;
+  bridged?: boolean;
 };
 
 export type TalkPii = {

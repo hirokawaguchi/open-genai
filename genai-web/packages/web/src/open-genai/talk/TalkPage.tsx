@@ -169,6 +169,8 @@ export const TalkPage = () => {
             <RoomPane
               roomId={activeId}
               stamps={stamps}
+              bridgeEnabled={Boolean(config?.bridge?.enabled)}
+              bridgeGateways={config?.bridge?.gateways ?? []}
               onRenamed={() => void rooms.mutate()}
               onDeleted={() => {
                 setRoomId(null);
@@ -203,11 +205,15 @@ export const TalkPage = () => {
 const RoomPane = ({
   roomId,
   stamps,
+  bridgeEnabled,
+  bridgeGateways,
   onRenamed,
   onDeleted,
 }: {
   roomId: string;
   stamps: TalkStamp[];
+  bridgeEnabled: boolean;
+  bridgeGateways: string[];
   onRenamed: () => void;
   onDeleted: () => void;
 }) => {
@@ -229,6 +235,8 @@ const RoomPane = ({
   const [previewFile, setPreviewFile] = useState<TalkAttachment | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [nameDraft, setNameDraft] = useState('');
+  const [linking, setLinking] = useState(false);
+  const [bridgeDraft, setBridgeDraft] = useState('');
   const { hint } = useSubmitKey();
   const { data: session } = useAuth();
   const room = roomState.room;
@@ -447,12 +455,25 @@ const RoomPane = ({
         ) : (
           <h2 className='min-w-0 flex-1 truncate text-std-16B-170 text-solid-gray-900'>{room?.name || '部屋'}</h2>
         )}
-        {!renaming && (
+        {!renaming && !linking && (
           <Button type='button' variant='text' size='sm' onClick={() => setMembersOpen(true)}>
             メンバー
           </Button>
         )}
-        {canManage && !renaming && (
+        {canManage && bridgeEnabled && !renaming && !linking && (
+          <Button
+            type='button'
+            variant='text'
+            size='sm'
+            onClick={() => {
+              setBridgeDraft(room?.bridgeGateway || '');
+              setLinking(true);
+            }}
+          >
+            ほかのチャットとつなぐ
+          </Button>
+        )}
+        {canManage && !renaming && !linking && (
           <Button
             type='button'
             variant='text'
@@ -465,7 +486,7 @@ const RoomPane = ({
             名前を変更
           </Button>
         )}
-        {canManage && !renaming && (
+        {canManage && !renaming && !linking && (
           <Button
             type='button'
             variant='text'
@@ -480,6 +501,51 @@ const RoomPane = ({
           </Button>
         )}
       </div>
+      {linking && (
+        <form
+          className='flex flex-wrap items-center gap-2 border-b border-solid-gray-420 px-3 py-2'
+          onSubmit={(event) => {
+            event.preventDefault();
+            void (async () => {
+              const linked = await actions.setBridge(roomId, bridgeDraft);
+              if (!linked) return;
+              setLinking(false);
+              await roomState.mutate();
+            })();
+          }}
+        >
+          <label className='text-dns-14N-130 text-solid-gray-700' htmlFor='talk-bridge-gateway'>
+            接続先
+          </label>
+          <select
+            id='talk-bridge-gateway'
+            className='rounded-8 border border-solid-gray-420 px-2 py-1'
+            value={bridgeDraft}
+            onChange={(event) => setBridgeDraft(event.target.value)}
+          >
+            <option value=''>つながない</option>
+            {bridgeGateways.map((gateway) => (
+              <option key={gateway} value={gateway}>
+                {gateway}
+              </option>
+            ))}
+            {room?.bridgeGateway && !bridgeGateways.includes(room.bridgeGateway) && (
+              <option value={room.bridgeGateway}>{room.bridgeGateway}</option>
+            )}
+          </select>
+          <Button type='submit' variant='solid-fill' size='sm' disabled={actions.busy}>
+            保存
+          </Button>
+          <Button type='button' variant='text' size='sm' onClick={() => setLinking(false)}>
+            やめる
+          </Button>
+        </form>
+      )}
+      {room?.bridgeGateway && !linking && (
+        <p className='border-b border-solid-gray-420 px-3 py-1 text-dns-14N-130 text-solid-gray-600'>
+          つながっています: {room.bridgeGateway}
+        </p>
+      )}
       <div
         ref={scrollerRef}
         className='min-h-0 flex-1 overflow-y-auto px-4 py-3'
@@ -781,7 +847,10 @@ const Message = ({
   return (
     <article className={`rounded-8 border border-solid-gray-420 px-3 py-2 ${tone}`}>
       <div className='flex items-start justify-between gap-2'>
-        <p className='text-dns-14N-130 text-solid-gray-600'>{message.authorName}</p>
+        <p className='text-dns-14N-130 text-solid-gray-600'>
+          {message.authorName}
+          {message.bridged && <span className='ml-2 text-solid-gray-500'>ほかのチャット</span>}
+        </p>
         {message.mine && (
           <button
             type='button'

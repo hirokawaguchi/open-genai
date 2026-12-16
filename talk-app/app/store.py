@@ -132,6 +132,15 @@ class Store:
                 conn.execute(
                     "ALTER TABLE messages ADD COLUMN deleted_at TEXT NOT NULL DEFAULT ''"
                 )
+            if "origin" not in columns:
+                conn.execute(
+                    "ALTER TABLE messages ADD COLUMN origin TEXT NOT NULL DEFAULT 'local'"
+                )
+            room_columns = {row[1] for row in conn.execute("PRAGMA table_info(rooms)")}
+            if "bridge_gateway" not in room_columns:
+                conn.execute(
+                    "ALTER TABLE rooms ADD COLUMN bridge_gateway TEXT NOT NULL DEFAULT ''"
+                )
 
     def create_room(
         self,
@@ -251,6 +260,7 @@ class Store:
                 "name": row["name"],
                 "creatorId": row["creator_id"],
                 "createdAt": row["created_at"],
+                "bridgeGateway": row["bridge_gateway"] or "",
                 "members": [
                     {"userId": item["user_id"], "displayName": item["display_name"]} for item in members
                 ],
@@ -272,6 +282,63 @@ class Store:
             conn.execute("DELETE FROM members WHERE room_id = ?", (room_id,))
             conn.execute("DELETE FROM rooms WHERE id = ?", (room_id,))
         shutil.rmtree(self._room_dir(room_id), ignore_errors=True)
+
+    def set_bridge(self, tenant_id: str, user_id: str, room_id: str, gateway: str) -> dict[str, Any]:
+        """作成者だけが、部屋を一つの接続先へ結ぶ。空なら外す。"""
+        name = (gateway or "").strip()
+        with self._connect() as conn:
+            row = self._member_room(conn, tenant_id, user_id, room_id)
+            if row is None:
+                raise TalkError(404, "部屋が見つかりません")
+            if row["creator_id"] != user_id:
+                raise TalkError(403, "ほかのチャットとつなげるのは作成者だけです")
+            if name:
+                taken = conn.execute(
+                    "SELECT id FROM rooms WHERE bridge_gateway = ? AND id != ?",
+                    (name, room_id),
+                ).fetchone()
+                if taken:
+                    raise TalkError(400, "その接続先は別の部屋で使っています")
+            conn.execute("UPDATE rooms SET bridge_gateway = ? WHERE id = ?", (name, room_id))
+        room = self.get_room(tenant_id, user_id, room_id)
+        if room is None:
+            raise TalkError(404, "部屋が見つかりません")
+        return room
+
+    def room_gateway(self, room_id: str) -> str:
+        with self._connect() as conn:
+            row = conn.execute("SELECT bridge_gateway FROM rooms WHERE id = ?", (room_id,)).fetchone()
+            if row is None:
+                return ""
+            return str(row["bridge_gateway"] or "")
+
+    def accept_bridge(
+        self, *, gateway: str, username: str, remote_id: str, text: str
+    ) -> list[dict[str, Any]]:
+        """外から来た本文を、つながっている部屋へ残す。メンバーにはしない。"""
+        name = (gateway or "").strip()
+        body = (text or "").replace("\r\n", "\n").strip()
+        if not name or not body:
+            return []
+        body = body[:MAX_BODY]
+        author_name = _name(username, "ほかのチャット")
+        author_id = _bridge_author(name, remote_id)
+        now = _now()
+        saved: list[tuple[str, str]] = []
+        with self._connect() as conn:
+            rooms = conn.execute(
+                "SELECT id FROM rooms WHERE bridge_gateway = ?",
+                (name,),
+            ).fetchall()
+            for room in rooms:
+                message_id = _id()
+                conn.execute(
+                    "INSERT INTO messages (id, room_id, kind, author_id, author_name, body, stamp_id, created_at, origin)"
+                    " VALUES (?,?,?,?,?,?,?,?,?)",
+                    (message_id, room["id"], "text", author_id, author_name, body, "", now, "bridge"),
+                )
+                saved.append((room["id"], message_id))
+        return [{"roomId": room_id, "id": message_id} for room_id, message_id in saved]
 
     def add_member(
         self,
@@ -856,6 +923,7 @@ class Store:
             "reactions": reactions,
             "attachments": attachments,
             "proposal": self._proposal_public(proposal_row) if proposal_row else None,
+            "bridged": _origin(row) == "bridge",
         }
 
     def _proposal_public(self, row: sqlite3.Row) -> dict[str, Any]:
@@ -882,6 +950,18 @@ class Store:
 def _name(display_name: str, user_id: str) -> str:
     text = (display_name or "").replace("\n", " ").strip()
     return (text or user_id)[:80]
+
+
+def _origin(row: sqlite3.Row) -> str:
+    if "origin" not in row.keys():
+        return "local"
+    return str(row["origin"] or "local")
+
+
+def _bridge_author(gateway: str, remote_id: str) -> str:
+    raw = f"{gateway}:{remote_id or 'anon'}"
+    safe = "".join(ch if ch.isalnum() or ch in "._:-@" else "-" for ch in raw)[:100]
+    return f"bridge:{safe}"
 
 
 _STORE: Store | None = None

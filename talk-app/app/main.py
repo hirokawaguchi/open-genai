@@ -7,23 +7,66 @@ Compose では profiles: ["talk"] でオプション起動する。
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
+import contextlib
 import json
 import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from urllib.parse import unquote
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
-from . import intauth
+from . import bridge, intauth
 from .preview import office_preview
 from .stamps import STAMPS
 from .store import TalkError, get_store
 
 API_KEY = os.environ.get("RAG_API_KEY", "local-rag-key")
 
-app = FastAPI(title="Open GENAI Talk", version="0.1.0")
+
+def _accept_bridge(incoming: dict[str, str]) -> None:
+    get_store().accept_bridge(
+        gateway=incoming["gateway"],
+        username=incoming["username"],
+        remote_id=incoming["remote_id"],
+        text=incoming["text"],
+    )
+
+
+def _relay(room_id: str, message: dict) -> None:
+    text = bridge.outbound_text(message)
+    gateway = get_store().room_gateway(room_id)
+    if not text or not gateway:
+        return
+    asyncio.create_task(
+        bridge.deliver(
+            gateway,
+            str(message.get("authorName") or ""),
+            str(message.get("authorId") or ""),
+            text,
+        )
+    )
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    task: asyncio.Task[None] | None = None
+    if bridge.bridge_enabled():
+        task = asyncio.create_task(bridge.stream_forever(_accept_bridge))
+    try:
+        yield
+    finally:
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+
+app = FastAPI(title="Open GENAI Talk", version="0.1.0", lifespan=_lifespan)
 
 
 def _auth(request: Request) -> tuple[JSONResponse | None, str, str]:
@@ -75,7 +118,14 @@ def health() -> dict[str, str]:
 
 @app.get("/config")
 def config() -> dict:
-    return {"enabled": True, "stamps": STAMPS}
+    return {
+        "enabled": True,
+        "stamps": STAMPS,
+        "bridge": {
+            "enabled": bridge.bridge_enabled(),
+            "gateways": bridge.configured_gateways() if bridge.bridge_enabled() else [],
+        },
+    }
 
 
 @app.get("/rooms")
@@ -129,6 +179,18 @@ async def rename_room(room_id: str, request: Request) -> JSONResponse:
             "room": get_store().rename_room(tenant_id, user_id, room_id, str(body.get("name") or ""))
         }
     )
+
+
+@app.post("/rooms/{room_id}/bridge")
+async def set_bridge(room_id: str, request: Request) -> JSONResponse:
+    err, tenant_id, user_id = _auth(request)
+    if err:
+        return err
+    body = _json_body(await request.json())
+    gateway, problem = bridge.choose_gateway(str(body.get("gateway") or ""))
+    if problem:
+        return JSONResponse(status_code=400, content={"error": problem})
+    return _call(lambda: {"room": get_store().set_bridge(tenant_id, user_id, room_id, gateway)})
 
 
 @app.delete("/rooms/{room_id}")
@@ -242,7 +304,7 @@ async def post_message(room_id: str, request: Request) -> JSONResponse:
             }
         )
     mentions = body.get("mentionIds") if isinstance(body.get("mentionIds"), list) else []
-    return _call(
+    response = _call(
         lambda: {
             "message": get_store().post_message(
                 tenant_id=tenant_id,
@@ -257,6 +319,12 @@ async def post_message(room_id: str, request: Request) -> JSONResponse:
             )
         }
     )
+    if response.status_code < 300:
+        saved = _json_body(json.loads(response.body))
+        message = saved.get("message") if isinstance(saved.get("message"), dict) else None
+        if message is not None:
+            _relay(room_id, message)
+    return response
 
 
 @app.post("/rooms/{room_id}/messages/{message_id}/reactions")
@@ -322,7 +390,7 @@ async def agent_message(room_id: str, request: Request) -> JSONResponse:
         return JSONResponse(status_code=403, content={"error": "内部からのみ記録できます"})
     body = _json_body(await request.json())
     proposal = body.get("proposal") if isinstance(body.get("proposal"), dict) else None
-    return _call(
+    response = _call(
         lambda: {
             "message": get_store().add_agent_message(
                 tenant_id=tenant_id,
@@ -333,6 +401,12 @@ async def agent_message(room_id: str, request: Request) -> JSONResponse:
             )
         }
     )
+    if response.status_code < 300:
+        saved = _json_body(json.loads(response.body))
+        message = saved.get("message") if isinstance(saved.get("message"), dict) else None
+        if message is not None:
+            _relay(room_id, message)
+    return response
 
 
 @app.patch("/rooms/{room_id}/proposals/{proposal_id}")

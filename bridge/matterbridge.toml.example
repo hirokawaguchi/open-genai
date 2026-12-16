@@ -1,0 +1,20 @@
+# トークとほかのチャットをつなぐ例。
+# 資格情報の入った本番の設定は、このファイルを環境側で差し替えて使う。
+# 公開版にはトークンもチャンネルも置かない。
+
+[api.talk]
+BindAddress = "0.0.0.0:4242"
+Token = "change-me"
+Buffer = 200
+RemoteNickFormat = "{NICK}"
+
+[[gateway]]
+name = "example"
+enable = true
+
+[[gateway.inout]]
+account = "api.talk"
+channel = "api"
+
+# つなぐ先は、この gateway に inout を足す。
+# 例: Slack、Mattermost、Rocket.Chat。トークンは環境側のファイルにだけ書く。

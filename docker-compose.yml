@@ -967,6 +967,9 @@ services:
       - INTERNAL_SIGNING_SECRET=${INTERNAL_SIGNING_SECRET:-dev-internal-secret-change-me}
       - TALK_DB_PATH=/data/talk.db
       - TALK_FILES_DIR=/data/files
+      - MATTERBRIDGE_URL=${MATTERBRIDGE_URL:-}
+      - MATTERBRIDGE_TOKEN=${MATTERBRIDGE_TOKEN:-}
+      - MATTERBRIDGE_GATEWAYS=${MATTERBRIDGE_GATEWAYS:-}
     volumes:
       - talk_app_data:/data
     healthcheck:
@@ -975,6 +978,19 @@ services:
       timeout: 3s
       retries: 12
       start_period: 10s
+    restart: unless-stopped
+
+  # 任意: トークとほかのチャットの橋 (`docker compose --profile bridge up -d`)
+  # ホストにはポートを出さない。公開版は example だけを載せる。資格情報のある設定は環境側でこのマウントを差し替える。
+  matterbridge:
+    profiles: ["bridge"]
+    image: 42wim/matterbridge:1.26.0
+    container_name: open-genai-matterbridge
+    command: ["-conf", "/etc/matterbridge/matterbridge.toml"]
+    volumes:
+      - ./bridge/matterbridge.toml.example:/etc/matterbridge/matterbridge.toml:ro
+    expose:
+      - "4242"
     restart: unless-stopped
 
   # 任意: Web SSH (`docker compose --profile ssh up -d` または COMPOSE_PROFILES=ssh)
