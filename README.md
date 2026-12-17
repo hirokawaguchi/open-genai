@@ -87,6 +87,7 @@ Linux + NVIDIA GPU 機（例: **NVIDIA DGX Spark**）でも動作します。
 | `nishukan-app/` | 二週間の仕事の旧ソース（コンテナは起動しない。期枠は課題管理。詳細は [`docs/nishukan.md`](docs/nishukan.md)） |
 | `lms-app/` | 研修（オプション・`profiles: ["lms"]`。詳細は [`docs/lms.md`](docs/lms.md)） |
 | `doccheck-app/` | 書類領域分割チェック（オプション・`profiles: ["doccheck"]`。詳細は [`docs/doccheck.md`](docs/doccheck.md)） |
+| `docdiff-app/` | 文書比較（オプション・`profiles: ["docdiff"]`。Word と文字入り PDF。詳細は [`docs/docdiff.md`](docs/docdiff.md)） |
 | `patchform-app/` | フォーム（オプション・`profiles: ["patchform"]`。詳細は [`docs/patchform.md`](docs/patchform.md)） |
 | `procedure-mcp/` | 手続きマスタ MCP（`profiles: ["patchform"]`。公開済みのみ。詳細は [`docs/procedure-mcp.md`](docs/procedure-mcp.md)） |
 | `procuretech-navigator-app/` | 情報化企画書ナビ（オプション・`profiles: ["procuretech-navigator"]`。詳細は [`docs/procuretech.md`](docs/procuretech.md)） |

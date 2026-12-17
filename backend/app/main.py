@@ -201,6 +201,8 @@ BUDGET_APP_URL = os.environ.get("BUDGET_APP_URL", "http://budget-app:8022/invoke
 MAIL_APP_URL = os.environ.get("MAIL_APP_URL", "http://mail-app:8025/invoke")
 # トーク（Compose profiles: ["talk"]）。実 API は /talk/* プロキシ。
 TALK_APP_URL = os.environ.get("TALK_APP_URL", "http://talk-app:8026/invoke")
+# 文書比較（Compose profiles: ["docdiff"]）。実 API は /docdiff/* プロキシ。
+DOC_DIFF_APP_URL = os.environ.get("DOC_DIFF_APP_URL", "http://docdiff-app:8027/invoke")
 
 # ノートブック。実 API は /notebook/* プロキシ（旧 /procuretech-hearing/* はエイリアス）。
 NOTEBOOK_APP_URL = (
@@ -799,6 +801,31 @@ DOCCHECK_SEED: dict[str, Any] = {
     "status": "published",
 }
 
+# 文書比較（共通アプリ）。UI は専用ページ /docdiff。未起動時は /health 失敗で一覧非表示。
+DOC_DIFF_SEED: dict[str, Any] = {
+    "exAppId": "docdiff",
+    "teamId": COMMON_TEAM_ID,
+    "exAppName": "文書比較",
+    "endpoint": (
+        DOC_DIFF_APP_URL
+        if DOC_DIFF_APP_URL.endswith("/invoke")
+        else DOC_DIFF_APP_URL.rstrip("/") + "/invoke"
+    ),
+    "apiKey": RAG_API_KEY,
+    "config": "",
+    "placeholder": "",
+    "description": "新旧の文書を並べ、見出し・段落・表などの差分を確認します。",
+    "howToUse": (
+        "## 使い方\n\n"
+        "- 専用ページ「文書比較」で、旧版と新版を選びます。左右は Word と PDF のどちらでも構いません。\n"
+        "- 差分を選ぶと、該当箇所へ移ります。変更一覧は Excel で書き出せます。\n"
+        "- スキャン画像の PDF は対象外です。文字が取れない PDF は比較を止めます。\n"
+        "- 有効化: `docker compose --profile docdiff up -d` または `COMPOSE_PROFILES=docdiff`。\n"
+    ),
+    "copyable": False,
+    "status": "published",
+}
+
 # フォーム（共通アプリ）。UI は専用ページ /patchform。Compose profile `patchform` 未起動時は
 # /health 失敗で一覧非表示。endpoint はヘルスチェック用（実 API は /patchform/* プロキシ）。
 PATCHFORM_SEED: dict[str, Any] = {
@@ -1292,6 +1319,7 @@ EXAPP_SEEDS = [
     TASKLOG_SEED,
     LMS_SEED,
     DOCCHECK_SEED,
+    DOC_DIFF_SEED,
     PATCHFORM_SEED,
     DOCMAKER_SEED,
     LEDGER_SEED,
@@ -4666,6 +4694,7 @@ def _official_service_endpoints() -> list[tuple[str, str]]:
         ("rag", _as_invoke_url(RAG_APP_URL)),
         ("chosei", _as_invoke_url(CHOSEI_APP_URL)),
         ("doccheck", _as_invoke_url(DOCCHECK_APP_URL)),
+        ("docdiff", _as_invoke_url(DOC_DIFF_APP_URL)),
         ("patchform", _as_invoke_url(PATCHFORM_APP_URL)),
         ("docmaker", _as_invoke_url(PATCHFORM_APP_URL)),
         ("ledger", _as_invoke_url(LEDGER_APP_URL)),
@@ -13376,6 +13405,75 @@ async def ledger_root(request: Request) -> Response:
 @app.api_route("/ledger/{path:path}", methods=["GET", "POST", "PATCH", "PUT", "DELETE"])
 async def ledger_proxy(path: str, request: Request) -> Response:
     return await _proxy_ledger(request, "/" + path.lstrip("/"))
+
+
+# ---------------------------------------------------------------------------
+# 文書比較(/docdiff)。監査にはファイル名だけを残し、本文は残さない。
+# ---------------------------------------------------------------------------
+def _docdiff_base() -> str:
+    raw = DOC_DIFF_APP_URL
+    if raw.endswith("/invoke"):
+        raw = raw[: -len("/invoke")]
+    return raw.rstrip("/")
+
+
+async def _proxy_docdiff(request: Request, suffix: str) -> Response:
+    err, headers, _tenant_id = _ledger_headers(request)
+    if err:
+        return err
+    body = await request.body()
+    url = _docdiff_base() + suffix
+    if request.url.query:
+        url = f"{url}?{request.url.query}"
+    content_type = request.headers.get("content-type")
+    if content_type:
+        headers["Content-Type"] = content_type
+    try:
+        async with httpx.AsyncClient(timeout=240.0) as client:
+            res = await client.request(request.method, url, headers=headers, content=body)
+    except httpx.HTTPError as exc:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "enabled": False,
+                "error": (
+                    "文書比較サービスに接続できませんでした。"
+                    "有効化するには `docker compose --profile docdiff up -d` "
+                    "または `COMPOSE_PROFILES=docdiff` を設定してください。"
+                    f"（詳細: {exc}）"
+                ),
+            },
+        )
+    if request.method == "POST" and res.status_code == 200 and (
+        suffix.endswith("/run") or suffix.endswith("/rerun")
+    ):
+        try:
+            data = res.json()
+        except json.JSONDecodeError:
+            data = None
+        if isinstance(data, dict):
+            try:
+                audit.record(
+                    request,
+                    action="docdiff.compare",
+                    exAppId="docdiff",
+                    input_text=f"{data.get('oldName') or ''} / {data.get('newName') or ''}",
+                    output_text="",
+                    status=res.status_code,
+                )
+            except Exception:  # noqa: BLE001
+                pass
+    media = (res.headers.get("content-type") or "application/json").split(";")[0]
+    response = Response(content=res.content, status_code=res.status_code, media_type=media)
+    disposition = res.headers.get("content-disposition")
+    if disposition:
+        response.headers["Content-Disposition"] = disposition
+    return response
+
+
+@app.api_route("/docdiff/{path:path}", methods=["GET", "POST", "PATCH", "DELETE"])
+async def docdiff_proxy(path: str, request: Request) -> Response:
+    return await _proxy_docdiff(request, "/" + path.lstrip("/"))
 
 
 # ---------------------------------------------------------------------------

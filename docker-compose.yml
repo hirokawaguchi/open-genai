@@ -112,6 +112,8 @@ services:
       - MAIL_LINK_TTL=${MAIL_LINK_TTL:-604800}
       # トーク（profiles: ["talk"]。未起動時は専用ページが案内を表示）
       - TALK_APP_URL=${TALK_APP_URL:-http://talk-app:8026/invoke}
+      # 文書比較（profiles: ["docdiff"]。未起動時は専用ページが案内を表示）
+      - DOC_DIFF_APP_URL=${DOC_DIFF_APP_URL:-http://docdiff-app:8027/invoke}
       - TALK_MODEL=${TALK_MODEL:-${DEFAULT_MODEL:-qwen2.5:7b}}
       # 台帳（profiles: ["ledger"]。未起動時は専用ページが案内を表示）
       - LEDGER_APP_URL=${LEDGER_APP_URL:-http://ledger-app:8023/invoke}
@@ -1128,6 +1130,30 @@ services:
       - "${LMS_PORT:-8021}:8021"
     restart: unless-stopped
 
+  # 任意: 文書比較（`docker compose --profile docdiff up -d` または COMPOSE_PROFILES=docdiff）
+  # ホストポートは公開しない。backend からのみ到達する。
+  docdiff-app:
+    profiles: ["docdiff"]
+    build:
+      context: .
+      dockerfile: docdiff-app/Dockerfile
+    container_name: open-genai-docdiff-app
+    environment:
+      - RAG_API_KEY=${RAG_API_KEY:-local-rag-key}
+      - INTERNAL_SIGNING_SECRET=${INTERNAL_SIGNING_SECRET:-dev-internal-secret-change-me}
+      - DOC_DIFF_DB_PATH=/data/docdiff.db
+      - DOC_DIFF_DATA_DIR=/data
+      - DOC_DIFF_MAX_PAGES=${DOC_DIFF_MAX_PAGES:-80}
+      - DOC_DIFF_JUDGE_MODEL=${DOC_DIFF_JUDGE_MODEL:-gemma4:cloud}
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      - OPENAI_BASE_URL=${OPENAI_BASE_URL:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-ollama}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - docdiff_app_data:/data
+    restart: unless-stopped
+
   # ダイアグラム編集 UI。図の中身は backend の /diagrams に保存し、ここは編集画面だけを出す。
   # ホストへポートは出さず、proxy の /drawio/ からのみ届く。
   drawio:
@@ -1153,6 +1179,7 @@ volumes:
   ollama_data:
   chosei_app_data:
   doccheck_app_data:
+  docdiff_app_data:
   patchform_app_data:
   ledger_app_data:
   procuretech_app_data:

@@ -35,6 +35,7 @@ import { ChoseiEditPage } from '@/open-genai/chosei/ChoseiEditPage';
 import { ChoseiEventPage } from '@/open-genai/chosei/ChoseiEventPage';
 import { ChoseiPage } from '@/open-genai/chosei/ChoseiPage';
 import { DoccheckPage } from '@/open-genai/doccheck/DoccheckPage';
+import { DocdiffPage } from '@/open-genai/docdiff/DocdiffPage';
 import { DocmakerPage } from '@/open-genai/docmaker/DocmakerPage';
 import { KnowledgePage } from '@/open-genai/knowledge/KnowledgePage';
 import {
@@ -134,6 +135,8 @@ export const createRoutes = (): RouteObject[] => {
     // 書類領域分割チェックは専用ページへ（Compose profiles: ["doccheck"]）。
     { path: 'doccheck', element: <DoccheckPage /> },
     { path: 'apps/:teamId/doccheck', element: <Navigate to='/doccheck' replace /> },
+    { path: 'docdiff', element: <DocdiffPage /> },
+    { path: 'apps/:teamId/docdiff', element: <Navigate to='/docdiff' replace /> },
     // マイ手続き（docmaker）は独立アプリの専用ページへ（patchform-app を共有）。
     { path: 'docmaker', element: <DocmakerPage /> },
     { path: 'apps/:teamId/docmaker', element: <Navigate to='/docmaker' replace /> },

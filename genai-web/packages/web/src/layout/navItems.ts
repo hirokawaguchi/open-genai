@@ -13,6 +13,7 @@ import {
   useMailAvailable,
   useTalkAvailable,
   useDoccheckAvailable,
+  useDocdiffAvailable,
   useLedgerAvailable,
   useLmsAvailable,
   useNishukanAvailable,
@@ -60,6 +61,12 @@ export const DOCCHECK_PATH = '/doccheck';
 
 /** 書類読取とチェック exApp の識別子（専用ページへ振り替える対象） */
 export const DOCCHECK_EXAPP_ID = 'doccheck';
+
+/** 文書比較は汎用 exApp フォームではなく専用ページで提供する */
+export const DOC_DIFF_PATH = '/docdiff';
+
+/** 文書比較 exApp の識別子（専用ページへ振り替える対象） */
+export const DOC_DIFF_EXAPP_ID = 'docdiff';
 
 /** フォームは汎用 exApp フォームではなく専用ページで提供する */
 export const PATCHFORM_PATH = '/patchform';
@@ -205,6 +212,7 @@ export type NavLinkItem = {
 export const useRecommendedNavItems = (): NavLinkItem[] => {
   const imageAvailable = useImageAvailable();
   const doccheckAvailable = useDoccheckAvailable();
+  const docdiffAvailable = useDocdiffAvailable();
   const patchformAvailable = usePatchformAvailable();
   const ledgerAvailable = useLedgerAvailable();
   const procuretechAvailable = useProcuretechAvailable();
@@ -318,6 +326,17 @@ export const useRecommendedNavItems = (): NavLinkItem[] => {
         description: descOf(
           DOCCHECK_EXAPP_ID,
           '申請書類の領域分割 OCR と分散チェック。専用画面で投入・配信・合意形成できます。',
+        ),
+      });
+    }
+
+    if (docdiffAvailable && listed(DOC_DIFF_EXAPP_ID)) {
+      items.push({
+        label: nameOf(DOC_DIFF_EXAPP_ID, '文書比較'),
+        to: DOC_DIFF_PATH,
+        description: descOf(
+          DOC_DIFF_EXAPP_ID,
+          '新旧の文書を並べ、見出し・段落・表などの差分を確認します。',
         ),
       });
     }
@@ -538,6 +557,7 @@ export const useRecommendedNavItems = (): NavLinkItem[] => {
   }, [
     imageAvailable,
     doccheckAvailable,
+    docdiffAvailable,
     patchformAvailable,
     ledgerAvailable,
     procuretechAvailable,
@@ -584,6 +604,9 @@ export const pinnedAppHref = (item: PinnedAppItem): string => {
   // 書類読取とチェックは専用ページへ振り替える
   if (item.app.value === DOCCHECK_EXAPP_ID) {
     return DOCCHECK_PATH;
+  }
+  if (item.app.value === DOC_DIFF_EXAPP_ID) {
+    return DOC_DIFF_PATH;
   }
   // フォームは専用ページへ振り替える
   if (item.app.value === PATCHFORM_EXAPP_ID) {
