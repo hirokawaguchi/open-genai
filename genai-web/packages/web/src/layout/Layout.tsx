@@ -30,6 +30,7 @@ const FOOTER_HIDDEN_PATHS = [
   '/office',
   '/diagram',
   '/ledger',
+  '/docdiff',
 ];
 
 export const Layout = () => {

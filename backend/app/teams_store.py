@@ -230,6 +230,7 @@ OFFICIAL_CATALOG_EXAPP_IDS = (
     "prompt",
     "chosei",
     "doccheck",
+    "docdiff",
     "patchform",
     "docmaker",
     "ledger",
@@ -271,6 +272,7 @@ RECOMMENDED_BACKFILL_IDS = (
     "ledger",
     "mail",
     "talk",
+    "docdiff",
     "office-word",
     "office-excel",
     "office-powerpoint",
@@ -609,6 +611,12 @@ def upsert_seed_exapp(app: dict[str, Any]) -> None:
                 and description
                 == "サーバ上の Chromium をこの画面に表示します。公開されている Web サイトを開けます。"
             ):
+                description = app.get("description", "")
+            if app.get("exAppId") == "docdiff" and description in {
+                "Word と文字入り PDF の新旧を並べ、見出し・段落・表の差分を確認します。",
+                "Word と文字入り PDF の新旧を、読み順の文で比べます。",
+                "見出し・段落・表の差分を確認します。",
+            }:
                 description = app.get("description", "")
             if app.get("exAppId") == "talk" and "棟" in description:
                 description = app.get("description", "")

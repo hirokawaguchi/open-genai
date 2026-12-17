@@ -67,6 +67,7 @@ deletion-report-*.txt
 !/docs/dify-knowledge.md
 !/docs/chosei.md
 !/docs/doccheck.md
+!/docs/docdiff.md
 !/docs/patchform.md
 !/docs/patchform-kmap.md
 !/docs/spark.md
