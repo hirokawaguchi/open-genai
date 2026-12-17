@@ -7,6 +7,7 @@ bcrypt==4.2.1
 openpyxl==3.1.5
 PyJWT==2.15.1
 python-docx==1.1.2
+python-multipart==0.0.31
 pypdfium2==4.30.0
 Pillow==13.0.0
 rapidfuzz==3.14.7

@@ -152,15 +152,19 @@ def _repair_boxes(
 ) -> list[tuple[float, float, float, float]]:
     """CID フォントは文字箱の高さが 0 でベースラインだけ返すことがある。
 
-    そのままでは高さが 0 の文字と、箱がある数字が別の行になる。
-    高さのある文字の中央値を使い、ベースラインから上へ広げる。
+    そのままでは高さのない文字と、箱のある数字が別の行になる。
+    高さがない文字は、字幅が字の大きさならその幅を、そうでなければ
+    高さのある文字の中央値を、ベースラインから上へ広げる。
+    句読点だけの高さで漢字の大きさを決めると、表の行間を取りこぼす。
     """
     heights = [top - bottom for _, bottom, _, top in boxes if top - bottom >= 0.5]
-    fallback = statistics.median(heights) if heights else 11.0
+    typical = statistics.median(heights) if heights else 11.0
     repaired: list[tuple[float, float, float, float]] = []
     for left, bottom, right, top in boxes:
         if top - bottom < 0.5:
-            top = bottom + fallback
+            width = right - left
+            em = width if width >= 8.0 else typical
+            top = bottom + max(em, 1.0)
         repaired.append((left, bottom, right, top))
     return repaired
 
