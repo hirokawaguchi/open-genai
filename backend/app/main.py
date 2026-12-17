@@ -818,7 +818,7 @@ DOC_DIFF_SEED: dict[str, Any] = {
     "howToUse": (
         "## 使い方\n\n"
         "- 専用ページ「文書比較」で、旧版と新版を選びます。左右は Word と PDF のどちらでも構いません。\n"
-        "- 差分を選ぶと、該当箇所へ移ります。変更一覧は Excel で書き出せます。\n"
+        "- 差分を選ぶと、該当箇所へ移ります。出力では残す差分を選び、改版履歴を Excel に書き出します。\n"
         "- スキャン画像の PDF は対象外です。文字が取れない PDF は比較を止めます。\n"
         "- 有効化: `docker compose --profile docdiff up -d` または `COMPOSE_PROFILES=docdiff`。\n"
     ),

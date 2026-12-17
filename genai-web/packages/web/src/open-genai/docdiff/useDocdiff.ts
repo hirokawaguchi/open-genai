@@ -2,7 +2,13 @@ import { useCallback, useState } from 'react';
 import useSWR from 'swr';
 import { ApiError, teamApi, teamApiFetcher } from '@/lib/fetcher';
 import { getIdToken, refreshSession } from '@/local/localAuth';
-import type { DocdiffConfig, DocdiffOptions, DocdiffResult, DocdiffSummary } from './types';
+import type {
+  DocdiffConfig,
+  DocdiffOptions,
+  DocdiffRelease,
+  DocdiffResult,
+  DocdiffSummary,
+} from './types';
 
 const errorMessage = (e: unknown, fallback: string): string => {
   if (e instanceof ApiError) {
@@ -180,20 +186,35 @@ export const useDocdiffActions = () => {
     }
   }, []);
 
-  const download = useCallback(async (id: string, includeMoves: boolean) => {
+  const saveRelease = useCallback(
+    async (
+      id: string,
+      release: DocdiffRelease & { decisions?: { id: string; adopted: boolean }[] },
+    ) => {
+      setError('');
+      try {
+        const res = await teamApi.patch<DocdiffResult>(`docdiff/comparisons/${id}/release`, release);
+        return res.data;
+      } catch (e) {
+        setError(errorMessage(e, '改版の内容を保存できませんでした'));
+        return null;
+      }
+    },
+    [],
+  );
+
+  const download = useCallback(async (id: string) => {
     setError('');
     try {
-      const { blob } = await teamApi.getBlob(`docdiff/comparisons/${id}/export`, {
-        params: { moves: includeMoves ? '1' : '0' },
-      });
+      const { blob } = await teamApi.getBlob(`docdiff/comparisons/${id}/export`);
       const url = window.URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = url;
-      anchor.download = '変更一覧.xlsx';
+      anchor.download = '改版履歴.xlsx';
       anchor.click();
       window.setTimeout(() => window.URL.revokeObjectURL(url), 1000);
     } catch (e) {
-      setError(errorMessage(e, '変更一覧の書き出しに失敗しました'));
+      setError(errorMessage(e, '改版履歴の書き出しに失敗しました'));
     }
   }, []);
 
@@ -208,6 +229,7 @@ export const useDocdiffActions = () => {
     open,
     download,
     downloadFile,
+    saveRelease,
     judge,
   };
 };

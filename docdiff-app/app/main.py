@@ -33,6 +33,18 @@ class TitleBody(BaseModel):
     title: str = ""
 
 
+class DecisionBody(BaseModel):
+    id: str
+    adopted: bool
+
+
+class ReleaseBody(BaseModel):
+    oldVersion: str = ""
+    newVersion: str = ""
+    revisedOn: str = ""
+    decisions: list[DecisionBody] = []
+
+
 def _check_key(x_api_key: str | None) -> JSONResponse | None:
     if API_KEY and x_api_key != API_KEY:
         return JSONResponse(status_code=401, content={"error": "invalid api key"})
@@ -368,7 +380,6 @@ def get_page(
 @app.get("/comparisons/{comparison_id}/export")
 def export_comparison(
     comparison_id: str,
-    moves: str | None = None,
     x_api_key: str | None = Header(default=None),
     x_user_id: str | None = Header(default=None),
     x_user_groups: str | None = Header(default=None),
@@ -387,12 +398,46 @@ def export_comparison(
         return JSONResponse(status_code=404, content={"error": "比較が見つかりません。"})
     if not result.get("compared"):
         return JSONResponse(status_code=400, content={"error": "まだ比較していません。"})
-    data = build_xlsx(result, include_moves=_flag(moves, False))
+    data = build_xlsx(result)
     return Response(
         content=data,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": 'attachment; filename="docdiff.xlsx"'},
+        headers={"Content-Disposition": 'attachment; filename="revision.xlsx"'},
     )
+
+
+@app.patch("/comparisons/{comparison_id}/release")
+def save_comparison_release(
+    comparison_id: str,
+    body: ReleaseBody,
+    x_api_key: str | None = Header(default=None),
+    x_user_id: str | None = Header(default=None),
+    x_user_groups: str | None = Header(default=None),
+    x_scope: str | None = Header(default=None),
+    x_user_ts: str | None = Header(default=None),
+    x_user_sig: str | None = Header(default=None),
+    x_user_tags: str | None = Header(default=None),
+) -> JSONResponse:
+    err = _verify(
+        x_api_key, x_user_id, x_user_groups, x_scope, x_user_ts, x_user_sig, x_user_tags
+    )
+    if err:
+        return err
+    try:
+        result = store.save_release(
+            x_scope or "",
+            x_user_id or "",
+            comparison_id,
+            old_version=body.oldVersion,
+            new_version=body.newVersion,
+            revised_on=body.revisedOn,
+            decisions=[{"id": item.id, "adopted": item.adopted} for item in body.decisions],
+        )
+    except DocDiffError as exc:
+        return _error(exc)
+    if result is None:
+        return JSONResponse(status_code=404, content={"error": "比較が見つかりません。"})
+    return JSONResponse(content=result)
 
 
 @app.delete("/comparisons/{comparison_id}")

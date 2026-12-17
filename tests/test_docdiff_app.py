@@ -6,6 +6,7 @@ import io
 
 from docx import Document
 from fastapi.testclient import TestClient
+from openpyxl import load_workbook
 
 from conftest import load_service_module
 
@@ -82,6 +83,33 @@ def test_compare_export_and_isolate_owners(tmp_path, monkeypatch) -> None:
     exported = client.get(f"/comparisons/{comparison_id}/export", headers=HEADERS)
     assert exported.status_code == 200
     assert exported.content[:2] == b"PK"
+    diff_id = body["diffs"][0]["id"]
+    saved = client.patch(
+        f"/comparisons/{comparison_id}/release",
+        headers=HEADERS,
+        json={
+            "oldVersion": "1.0",
+            "newVersion": "1.1",
+            "revisedOn": "2026-12-17",
+            "decisions": [{"id": diff_id, "adopted": False}],
+        },
+    )
+    assert saved.status_code == 200
+    assert saved.json()["release"]["newVersion"] == "1.1"
+    assert saved.json()["diffs"][0]["adopted"] is False
+    before = load_workbook(io.BytesIO(exported.content)).active
+    assert not before["B4"].value
+    kept = client.get(f"/comparisons/{comparison_id}/export", headers=HEADERS)
+    sheet = load_workbook(io.BytesIO(kept.content)).active
+    assert sheet["B4"].value == "1.0"
+    assert sheet["B5"].value == "1.1"
+    assert list(sheet.iter_rows(min_row=9, values_only=True)) == []
+    bad_date = client.patch(
+        f"/comparisons/{comparison_id}/release",
+        headers=HEADERS,
+        json={"revisedOn": "12/17"},
+    )
+    assert bad_date.status_code == 400
 
     other = dict(HEADERS)
     other["x-user-id"] = "user-b"
@@ -95,6 +123,8 @@ def test_compare_export_and_isolate_owners(tmp_path, monkeypatch) -> None:
     )
     assert rerun.status_code == 200
     assert rerun.json()["options"]["ignoreNumbering"] is False
+    assert rerun.json()["release"]["newVersion"] == "1.1"
+    assert "adopted" not in rerun.json()["diffs"][0]
 
 
 def test_word_picture_is_served(tmp_path, monkeypatch) -> None:

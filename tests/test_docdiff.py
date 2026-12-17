@@ -119,13 +119,27 @@ def test_paragraph_move_is_hidden_from_default_export() -> None:
     result = docdiff.compare_documents("old.docx", old, "new.docx", moved)
     assert result["counts"]["move"] >= 1
     assert "move" in _kinds(result)
+    result["title"] = "規程"
+    result["release"] = {"oldVersion": "1.0", "newVersion": "1.1", "revisedOn": "2026-12-17"}
     sheet = load_workbook(io.BytesIO(docdiff.build_xlsx(result))).active
-    labels = [row[1] for row in sheet.iter_rows(min_row=2, values_only=True)]
+    assert sheet["A1"].value == "案件名"
+    assert sheet["B1"].value == "規程"
+    assert sheet["B2"].value == "old.docx"
+    assert sheet["B4"].value == "1.0"
+    assert sheet["B5"].value == "1.1"
+    assert sheet["B6"].value == "2026-12-17"
+    assert [cell.value for cell in sheet[8]] == ["番号", "箇所", "種別", "変更前", "変更後"]
+    labels = [row[2] for row in sheet.iter_rows(min_row=9, values_only=True)]
     assert "移動" not in labels
-    with_moves = load_workbook(io.BytesIO(docdiff.build_xlsx(result, include_moves=True))).active
-    labels = [row[1] for row in with_moves.iter_rows(min_row=2, values_only=True)]
+    for diff in result["diffs"]:
+        if diff["kind"] == "move":
+            diff["adopted"] = True
+        if diff["kind"] == "change":
+            diff["judgment"] = {"label": "意味は同じ", "note": ""}
+    kept = load_workbook(io.BytesIO(docdiff.build_xlsx(result))).active
+    labels = [row[2] for row in kept.iter_rows(min_row=9, values_only=True)]
     assert "移動" in labels
-    assert [cell.value for cell in with_moves[1]] == ["位置", "種別", "判定", "旧", "新"]
+    assert "変更" not in labels
 
 
 def test_spec_numbering_only_change_is_ignored_by_default() -> None:
