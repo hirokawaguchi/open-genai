@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import shutil
@@ -272,6 +273,7 @@ def run(
     result["id"] = comparison_id
     result["title"] = current["title"]
     result["compared"] = True
+    _carry_release(current, result)
     folder = _root() / comparison_id
     if folder.exists():
         shutil.rmtree(folder)
@@ -331,6 +333,7 @@ def rerun(
     result["id"] = comparison_id
     result["title"] = current["title"]
     result["compared"] = True
+    _carry_release(current, result)
     pages = folder / "pages"
     if pages.exists():
         for image in pages.glob("*.png"):
@@ -360,6 +363,70 @@ def rerun(
         finally:
             conn.close()
     return result
+
+
+def save_release(
+    tenant_id: str,
+    user_id: str,
+    comparison_id: str,
+    *,
+    old_version: str,
+    new_version: str,
+    revised_on: str,
+    decisions: list[dict],
+) -> dict | None:
+    current = get(tenant_id, user_id, comparison_id)
+    if current is None:
+        return None
+    if not current.get("compared"):
+        raise DocDiffError("先に旧版と新版を選んで比較してください。")
+    revised = revised_on.strip()
+    if revised and not _date_text(revised):
+        raise DocDiffError("日付は YYYY-MM-DD で指定してください。")
+    current["release"] = {
+        "oldVersion": _short_text(old_version),
+        "newVersion": _short_text(new_version),
+        "revisedOn": revised,
+    }
+    chosen = {
+        str(item.get("id") or ""): bool(item.get("adopted"))
+        for item in decisions
+        if str(item.get("id") or "")
+    }
+    for diff in current.get("diffs") or []:
+        diff_id = str(diff.get("id") or "")
+        if diff_id in chosen:
+            diff["adopted"] = chosen[diff_id]
+    _write_result(tenant_id, user_id, comparison_id, current)
+    return get(tenant_id, user_id, comparison_id)
+
+
+def _carry_release(current: dict, result: dict) -> None:
+    release = current.get("release")
+    if not isinstance(release, dict):
+        return
+    result["release"] = {
+        "oldVersion": str(release.get("oldVersion") or ""),
+        "newVersion": str(release.get("newVersion") or ""),
+        "revisedOn": str(release.get("revisedOn") or ""),
+    }
+
+
+def _short_text(value: str) -> str:
+    return " ".join(value.split())[:40]
+
+
+def _date_text(value: str) -> bool:
+    if len(value) != 10 or value[4] != "-" or value[7] != "-":
+        return False
+    year, month, day = value.split("-")
+    if not (year.isdigit() and month.isdigit() and day.isdigit()):
+        return False
+    try:
+        datetime.date(int(year), int(month), int(day))
+    except ValueError:
+        return False
+    return True
 
 
 def delete(tenant_id: str, user_id: str, comparison_id: str) -> bool:

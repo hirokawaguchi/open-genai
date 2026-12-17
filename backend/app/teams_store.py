@@ -612,6 +612,8 @@ def upsert_seed_exapp(app: dict[str, Any]) -> None:
                 == "サーバ上の Chromium をこの画面に表示します。公開されている Web サイトを開けます。"
             ):
                 description = app.get("description", "")
+            if app.get("exAppId") == "docdiff" and "変更一覧は Excel で書き出せます" in how_to_use:
+                how_to_use = app.get("howToUse", "")
             if app.get("exAppId") == "docdiff" and description in {
                 "Word と文字入り PDF の新旧を並べ、見出し・段落・表の差分を確認します。",
                 "Word と文字入り PDF の新旧を、読み順の文で比べます。",

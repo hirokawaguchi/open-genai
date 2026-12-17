@@ -34,6 +34,13 @@ export type DocdiffItem = {
   newSpans: number[][];
   cells: DocdiffCell[];
   judgment?: DocdiffJudgment;
+  adopted?: boolean;
+};
+
+export type DocdiffRelease = {
+  oldVersion: string;
+  newVersion: string;
+  revisedOn: string;
 };
 
 export type DocdiffOptions = {
@@ -65,6 +72,7 @@ export type DocdiffResult = {
   oldBlocks: DocdiffBlock[];
   newBlocks: DocdiffBlock[];
   options: DocdiffOptions;
+  release?: DocdiffRelease;
   judge?: { enabled: boolean; remaining: number };
 };
 

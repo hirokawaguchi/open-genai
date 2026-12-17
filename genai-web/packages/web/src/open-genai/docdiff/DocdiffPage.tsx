@@ -103,6 +103,26 @@ const readView = (): { id: string | null; pane: DocdiffPane } => {
   }
 };
 
+const todayText = () => {
+  const date = new Date();
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+};
+
+const adoptedOf = (diff: DocdiffItem) => {
+  if (typeof diff.adopted === 'boolean') return diff.adopted;
+  if (diff.kind === 'move') return false;
+  const label = diff.judgment?.label || '';
+  if (label === '意味は同じ' || label === '読み取りの疑い') return false;
+  return true;
+};
+
+const clipText = (text: string) => {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  if (flat.length <= 80) return flat || '（空）';
+  return `${flat.slice(0, 80)}…`;
+};
+
 const formatWhen = (iso?: string) => {
   if (!iso) return '—';
   const date = new Date(iso.includes('T') ? iso : `${iso.replace(' ', 'T')}Z`);
@@ -1091,7 +1111,9 @@ export const DocdiffPage = () => {
   const [callout, setCallout] = useState<CalloutAnchor | null>(null);
   const calloutSideRef = useRef<'old' | 'new' | null>(null);
   calloutSideRef.current = callout?.side ?? null;
-  const [exportMoves, setExportMoves] = useState(false);
+  const [oldVersion, setOldVersion] = useState('');
+  const [newVersion, setNewVersion] = useState('');
+  const [revisedOn, setRevisedOn] = useState(todayText);
   const [oldPage, setOldPage] = useState(1);
   const [newPage, setNewPage] = useState(1);
   const [oldJump, setOldJump] = useState(0);
@@ -1150,7 +1172,22 @@ export const DocdiffPage = () => {
 
   useEffect(() => {
     setJudgeOff(false);
+    setOldVersion(result?.release?.oldVersion || '');
+    setNewVersion(result?.release?.newVersion || '');
+    setRevisedOn(result?.release?.revisedOn || todayText());
   }, [result?.id]);
+
+  const persistRelease = async (decisions: { id: string; adopted: boolean }[] = []) => {
+    if (!result?.compared) return null;
+    const next = await actions.saveRelease(result.id, {
+      oldVersion,
+      newVersion,
+      revisedOn,
+      decisions,
+    });
+    if (next) setResult(next);
+    return next;
+  };
 
   useEffect(() => {
     if (
@@ -1764,20 +1801,84 @@ export const DocdiffPage = () => {
               <section className='flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto py-4'>
                 <h2 className='text-std-18B-160 text-solid-gray-900'>出力</h2>
                 <p className='text-dns-14N-130 text-solid-gray-600'>
-                  {label} の変更一覧を Excel で書き出します。位置、種別、旧、新の列です。
+                  残す差分を選んで、{label} の改版履歴を Excel に書き出します。
                 </p>
+                <div className='grid gap-3 md:grid-cols-2'>
+                  <p className='text-dns-14N-130'>
+                    <span className='font-bold'>旧文書</span>
+                    <span className='mt-1 block break-all'>{result.oldName}</span>
+                  </p>
+                  <p className='text-dns-14N-130'>
+                    <span className='font-bold'>新文書</span>
+                    <span className='mt-1 block break-all'>{result.newName}</span>
+                  </p>
+                </div>
+                <div className='grid gap-3 md:grid-cols-3'>
+                  <label className='flex flex-col gap-1 text-dns-14N-130'>
+                    旧版
+                    <Input
+                      blockSize='sm'
+                      value={oldVersion}
+                      onChange={(event) => setOldVersion(event.target.value)}
+                      onBlur={() => void persistRelease()}
+                    />
+                  </label>
+                  <label className='flex flex-col gap-1 text-dns-14N-130'>
+                    新版
+                    <Input
+                      blockSize='sm'
+                      value={newVersion}
+                      onChange={(event) => setNewVersion(event.target.value)}
+                      onBlur={() => void persistRelease()}
+                    />
+                  </label>
+                  <label className='flex flex-col gap-1 text-dns-14N-130'>
+                    日付
+                    <Input
+                      blockSize='sm'
+                      type='date'
+                      value={revisedOn}
+                      onChange={(event) => setRevisedOn(event.target.value)}
+                      onBlur={() => void persistRelease()}
+                    />
+                  </label>
+                </div>
                 <p className='text-std-16N-170'>
-                  差分 {total} 件（変更 {counts?.change ?? 0}、追加 {counts?.insert ?? 0}、削除{' '}
-                  {counts?.delete ?? 0}、移動 {counts?.move ?? 0}）
+                  採用 {visibleDiffs.filter(adoptedOf).length} 件 / 差分 {total} 件
                 </p>
-                <label className='flex items-center gap-2 text-dns-14N-130'>
-                  <input
-                    type='checkbox'
-                    checked={exportMoves}
-                    onChange={(event) => setExportMoves(event.target.checked)}
-                  />
-                  移動も書き出す
-                </label>
+                <ul className='flex flex-col gap-2'>
+                  {visibleDiffs.map((diff, index) => {
+                    const adopted = adoptedOf(diff);
+                    const oldText = diff.oldId ? oldBlocks.get(diff.oldId)?.text || '' : '';
+                    const newText = diff.newId ? newBlocks.get(diff.newId)?.text || '' : '';
+                    return (
+                      <li key={diff.id} className='rounded-8 border border-solid-gray-300 p-3'>
+                        <label className='flex items-start gap-2 text-dns-14N-130'>
+                          <input
+                            type='checkbox'
+                            className='mt-1'
+                            checked={adopted}
+                            onChange={() =>
+                              void persistRelease([{ id: diff.id, adopted: !adopted }])
+                            }
+                          />
+                          <span>
+                            <span className='font-bold'>
+                              {index + 1}. {KIND_LABEL[diff.kind]}
+                              {diff.judgment?.label ? `（${diff.judgment.label}）` : ''}
+                            </span>
+                            <span className='mt-1 block text-solid-gray-700'>
+                              変更前: {oldText ? clipText(oldText) : '旧版にはありません。'}
+                            </span>
+                            <span className='block text-solid-gray-700'>
+                              変更後: {newText ? clipText(newText) : '新版にはありません。'}
+                            </span>
+                          </span>
+                        </label>
+                      </li>
+                    );
+                  })}
+                </ul>
                 {(result.warnings || []).map((warning) => (
                   <p key={warning} className='text-dns-14N-130 text-amber-800'>
                     {warning}
@@ -1788,9 +1889,14 @@ export const DocdiffPage = () => {
                     type='button'
                     size='sm'
                     variant='solid-fill'
-                    onClick={() => void actions.download(result.id, exportMoves)}
+                    onClick={() => {
+                      void (async () => {
+                        const saved = await persistRelease();
+                        if (saved) await actions.download(saved.id);
+                      })();
+                    }}
                   >
-                    変更一覧を書き出す
+                    改版履歴を書き出す
                   </Button>
                 </div>
               </section>
@@ -1844,7 +1950,7 @@ export const DocdiffPage = () => {
                 <p>
                   ・「結果」では、左右にページを積みます。枠をクリックすると、反対側の上部に吹き出しで表示します。各画面の右下で、その画面の大きさを変えられます。
                 </p>
-                <p>・「出力」で変更一覧を Excel に書き出します。</p>
+                <p>・「出力」で残す差分を選び、改版履歴を Excel に書き出します。</p>
                 <p>
                   ・有効化: <code>docker compose --profile docdiff up -d</code> または{' '}
                   <code>COMPOSE_PROFILES=docdiff</code>
