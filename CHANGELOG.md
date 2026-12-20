@@ -39,6 +39,8 @@
 
 ## [Unreleased]
 
+- 公用文点検を追加した。Compose profile `kouyoubun` でオプション起動し、専用ページは `/kouyoubun`。案件一覧から入り、貼り付けまたは txt / Markdown / Word / 文字入り PDF を機械点検する。一意に決まる表記だけを直し、直した全文を保存できる。詳細は [`docs/kouyoubun.md`](docs/kouyoubun.md)
+
 ## [0.15.0] - 2026-12-16
 
 このリリースの主役は **トーク** です。部屋を作り、発言、スタンプ、添付を残します。

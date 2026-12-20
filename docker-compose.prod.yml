@@ -146,6 +146,8 @@ services:
       - TALK_APP_URL=${TALK_APP_URL:-http://talk-app:8026/invoke}
       # 文書比較（profiles: ["docdiff"]。未起動時は専用ページが案内を表示）
       - DOC_DIFF_APP_URL=${DOC_DIFF_APP_URL:-http://docdiff-app:8027/invoke}
+      # 公用文点検（profiles: ["kouyoubun"]。未起動時は専用ページが案内を表示）
+      - KOYOUBUN_APP_URL=${KOYOUBUN_APP_URL:-http://kouyoubun-app:8029/invoke}
       - TALK_MODEL=${TALK_MODEL:-${DEFAULT_MODEL:-qwen2.5:7b}}
       # 台帳（profiles: ["ledger"]。未起動時は専用ページが案内を表示）
       - LEDGER_APP_URL=${LEDGER_APP_URL:-http://ledger-app:8023/invoke}
@@ -1081,6 +1083,27 @@ services:
       - "8027"
     restart: unless-stopped
 
+  # 任意: 公用文点検（COMPOSE_PROFILES=kouyoubun または --profile kouyoubun）
+  # ホストポートは公開しない。
+  kouyoubun-app:
+    profiles: ["kouyoubun"]
+    build:
+      context: .
+      dockerfile: kouyoubun-app/Dockerfile
+    container_name: open-genai-kouyoubun-app
+    environment:
+      - RAG_API_KEY=${RAG_API_KEY:-local-rag-key}
+      - INTERNAL_SIGNING_SECRET=${INTERNAL_SIGNING_SECRET:?INTERNAL_SIGNING_SECRET を設定してください}
+      - KOYOUBUN_DB_PATH=/data/kouyoubun.db
+      - KOYOUBUN_DATA_DIR=/data
+      - KOYOUBUN_MAX_BYTES=${KOYOUBUN_MAX_BYTES:-10485760}
+      - KOYOUBUN_MAX_CHARS=${KOYOUBUN_MAX_CHARS:-200000}
+    volumes:
+      - kouyoubun_app_data:/data
+    expose:
+      - "8029"
+    restart: unless-stopped
+
   # ダイアグラム編集 UI。図の中身は backend の /diagrams に保存し、ここは編集画面だけを出す。
   drawio:
     image: jgraph/drawio:latest
@@ -1101,6 +1124,7 @@ volumes:
   chosei_app_data:
   doccheck_app_data:
   docdiff_app_data:
+  kouyoubun_app_data:
   patchform_app_data:
   ledger_app_data:
   procuretech_app_data:
