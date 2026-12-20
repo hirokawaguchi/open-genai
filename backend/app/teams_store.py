@@ -250,6 +250,7 @@ OFFICIAL_CATALOG_EXAPP_IDS = (
     "budget",
     "mail",
     "talk",
+    "calendar",
 )
 DEFAULT_RECOMMENDED_EXAPP_IDS = OFFICIAL_CATALOG_EXAPP_IDS
 # 本体に同梱。外部マイクロサービスや画像生成サーバの起動は見ない。
@@ -272,6 +273,7 @@ RECOMMENDED_BACKFILL_IDS = (
     "ledger",
     "mail",
     "talk",
+    "calendar",
     "docdiff",
     "office-word",
     "office-excel",

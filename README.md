@@ -97,6 +97,7 @@ Linux + NVIDIA GPU 機（例: **NVIDIA DGX Spark**）でも動作します。
 | `budget-app/` | 自治体予算（オプション・`profiles: ["budget"]`。市区町村の普通会計決算。詳細は [`budget-app/README.md`](budget-app/README.md)） |
 | `mail-app/` | メール（オプション・`profiles: ["mail"]`。IMAP / SMTP と右側チャット。詳細は [`docs/mail.md`](docs/mail.md)） |
 | `talk-app/` | トーク（オプション・`profiles: ["talk"]`。部屋とエージェント。ほかのチャットは `profiles: ["bridge"]` の Matterbridge。詳細は [`docs/talk.md`](docs/talk.md)） |
+| `calendar-app/` | カレンダー（オプション・`profiles: ["calendar"]`。Google / Outlook の ICS 重ね表示と公開フィード。詳細は [`docs/calendar.md`](docs/calendar.md)） |
 | `ssh-app/` | Web SSH 端末（オプション・`profiles: ["ssh"]`。詳細は [`docs/ssh.md`](docs/ssh.md)） |
 | `browser-app/` | Web ブラウザ（オプション・`profiles: ["browser"]`。サーバ上の Chromium。詳細は [`docs/browser.md`](docs/browser.md)） |
 | `sengoku-app/` | 戦国国取り（お遊びのシミュレーションゲーム。オプション・`profiles: ["sengoku"]`。詳細は [`docs/sengoku.md`](docs/sengoku.md)） |

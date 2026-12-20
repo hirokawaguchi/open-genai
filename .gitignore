@@ -81,6 +81,7 @@ deletion-report-*.txt
 !/docs/browser.md
 !/docs/mail.md
 !/docs/talk.md
+!/docs/calendar.md
 !/docs/ledger.md
 !/docs/lms.md
 !/docs/tasklog.md

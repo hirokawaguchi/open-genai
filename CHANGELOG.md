@@ -39,7 +39,10 @@
 
 ## [Unreleased]
 
+- カレンダーを追加した。Compose profile `calendar` でオプション起動し、専用ページは `/calendar`。Google と Outlook の ICS を重ねて見られる。庁内の日程調整、課題、研修の日時は秘密の ICS URL で普段のカレンダーへ渡せる。画面はメールと同じくヘッダを小さくし、右のチャットを開閉する。詳細は [`docs/calendar.md`](docs/calendar.md)
+
 ## [0.15.0] - 2026-12-16
+
 
 このリリースの主役は **トーク** です。部屋を作り、発言、スタンプ、添付を残します。
 画面は `/talk`、起動は Compose profile `talk` です。エージェントは読む操作をその場で行い、

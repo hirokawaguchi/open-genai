@@ -29,6 +29,7 @@ import { UserMgmtPage } from '@/open-genai/admin-usermgmt/UserMgmtPage';
 import { BrowserPage } from '@/open-genai/browser/BrowserPage';
 import { BrowserWindowPage } from '@/open-genai/browser/BrowserWindowPage';
 import { BudgetPage } from '@/open-genai/budget/BudgetPage';
+import { CalendarPage } from '@/open-genai/calendar/CalendarPage';
 import { MailPage } from '@/open-genai/mail/MailPage';
 import { TalkPage } from '@/open-genai/talk/TalkPage';
 import { ChoseiEditPage } from '@/open-genai/chosei/ChoseiEditPage';
@@ -200,6 +201,9 @@ export const createRoutes = (): RouteObject[] => {
     { path: 'apps/:teamId/mail', element: <Navigate to='/mail' replace /> },
     { path: 'talk', element: <TalkPage /> },
     { path: 'apps/:teamId/talk', element: <Navigate to='/talk' replace /> },
+    // カレンダー（Compose profiles: ["calendar"]）。
+    { path: 'calendar', element: <CalendarPage /> },
+    { path: 'apps/:teamId/calendar', element: <Navigate to='/calendar' replace /> },
     { path: 'ledger', element: <LedgerHomePage /> },
     { path: 'ledger/rows/:rowId', element: <LedgerRowPage /> },
     { path: 'ledger/:ledgerId/access', element: <LedgerAccessPage /> },

@@ -61,6 +61,8 @@ export const useMailAvailable = (): boolean => useOptionalAppAvailable('mail/con
 
 export const useTalkAvailable = (): boolean => useOptionalAppAvailable('talk/config');
 
+export const useCalendarAvailable = (): boolean => useOptionalAppAvailable('calendar/config');
+
 export const useWorldmonitorAvailable = (): boolean =>
   useOptionalAppAvailable('worldmonitor/config');
 
