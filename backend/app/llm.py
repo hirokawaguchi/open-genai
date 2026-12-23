@@ -12,8 +12,12 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import json
 import os
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator
 
@@ -23,6 +27,7 @@ from shared.docextract import extract_doc_text_full
 from shared.llm_fallback import Endpoint, iter_chat_lines, post_chat
 
 from .doc_mapreduce import CHAT_DOC_INLINE_CHARS, condense_document
+from .filesig import file_key_from_stored_url
 from .history_compact import compact_history, condense_large_paste
 
 OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://host.docker.internal:11434")
@@ -36,6 +41,12 @@ REQUEST_TIMEOUT = float(os.environ.get("LLM_TIMEOUT", "600"))
 # 添付の抽出・整理は最初の本文まで無通信になる。中継の無通信切断より短く空行を流す。
 CHAT_PREPARE_KEEPALIVE_SEC = float(os.environ.get("CHAT_PREPARE_KEEPALIVE_SEC", "15"))
 _LARGE_DOC_NOTICE = "※ 添付資料が大きいため、内容を整理してから回答します…\n\n"
+# チャット添付の保存先。質問時は保存済みファイルをここから読む。
+FILES_DIR = os.environ.get("FILES_DIR", "/data/files")
+# 同じ保存ファイルの再抽出を避ける。続きの質問でも使い回す。
+_DOC_TEXT_CACHE_MAX = int(os.environ.get("CHAT_DOC_TEXT_CACHE_MAX", "32"))
+_DOC_TEXT_CACHE: OrderedDict[str, str] = OrderedDict()
+_DOC_TEXT_CACHE_LOCK = threading.Lock()
 # 末尾がこの字数ぶん、同じ短い語句の連続になったら生成を打ち切る。
 # 「はい、」の繰り返しは会議の相づちを写したあと崩れやすく、120字あれば引用と区別できる。
 _REPETITION_MIN_CHARS = 120
@@ -462,21 +473,139 @@ async def _complete(
     return _assistant_visible_text(message)
 
 
-def _extract_doc_texts_full(message: dict[str, Any]) -> list[tuple[str, str]]:
+def _safe_chat_file_path(key: str) -> str:
+    """FILES_DIR 配下に収まる保存パスへ解決する。"""
+    full = os.path.normpath(os.path.join(FILES_DIR, key))
+    root = os.path.abspath(FILES_DIR)
+    if not full.startswith(root + os.sep) and full != root:
+        raise ValueError("invalid path")
+    return full
+
+
+def _stored_file_key(data: str) -> str | None:
+    """保存済み添付の URL またはキーからオブジェクトキーを取り出す。"""
+    key = file_key_from_stored_url(data)
+    if key:
+        return key
+    if not data or data.startswith(("data:", "blob:", "http://", "https://", "s3://")):
+        return None
+    raw = data.lstrip("/")
+    for prefix in ("api/files/", "files/"):
+        if raw.startswith(prefix):
+            raw = raw[len(prefix) :]
+            break
+    if not raw or raw.startswith("..") or raw != os.path.normpath(raw):
+        return None
+    if "/" not in raw:
+        return None
+    return raw
+
+
+def _looks_like_stored_file_ref(source: dict[str, Any], data: str) -> bool:
+    stype = str(source.get("type") or "")
+    if stype in ("s3", "url", "file"):
+        return True
+    if "/files/" in data.split("?", 1)[0]:
+        return True
+    return _stored_file_key(data) is not None and stype != "base64"
+
+
+def _cache_get(key: str) -> str | None:
+    with _DOC_TEXT_CACHE_LOCK:
+        text = _DOC_TEXT_CACHE.get(key)
+        if text is None:
+            return None
+        _DOC_TEXT_CACHE.move_to_end(key)
+        return text
+
+
+def _cache_put(key: str, text: str) -> None:
+    with _DOC_TEXT_CACHE_LOCK:
+        _DOC_TEXT_CACHE[key] = text
+        _DOC_TEXT_CACHE.move_to_end(key)
+        while len(_DOC_TEXT_CACHE) > max(1, _DOC_TEXT_CACHE_MAX):
+            _DOC_TEXT_CACHE.popitem(last=False)
+
+
+def _read_stored_file_b64(data: str) -> tuple[str | None, str | None]:
+    """保存済みファイルを読み、`(cache_key, base64)` を返す。読めなければ `(None, None)`。"""
+    key = _stored_file_key(data)
+    if not key:
+        return None, None
+    try:
+        path = _safe_chat_file_path(key)
+    except ValueError:
+        return None, None
+    if not os.path.isfile(path):
+        return None, None
+    st = os.stat(path)
+    cache_key = f"file:{path}:{int(st.st_mtime)}:{st.st_size}"
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        return cache_key, ""
+    with open(path, "rb") as fh:
+        raw = fh.read()
+    return cache_key, base64.b64encode(raw).decode("ascii")
+
+
+def _extract_one_doc(name: str, media_type: str, source: dict[str, Any]) -> str | None:
+    """添付 1 件を抽出する。保存済みならディスクから読み、結果をキャッシュする。"""
+    data = source.get("data")
+    if not isinstance(data, str) or not data:
+        return None
+    cache_key: str | None = None
+    payload = data
+    if _looks_like_stored_file_ref(source, data):
+        cache_key, stored_b64 = _read_stored_file_b64(data)
+        if cache_key is None:
+            return f"(添付ファイル {name} を保存先から読めませんでした)"
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            return cached
+        payload = stored_b64 or ""
+        if not payload:
+            return f"(添付ファイル {name} を保存先から読めませんでした)"
+    else:
+        digest = hashlib.sha256(data.encode("utf-8", "ignore")).hexdigest()
+        cache_key = f"b64:{name}:{media_type}:{digest}"
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            return cached
+    text = extract_doc_text_full(name, media_type, payload)
+    if text and cache_key:
+        _cache_put(cache_key, text)
+    return text
+
+
+def _extract_doc_texts_full_sync(message: dict[str, Any]) -> list[tuple[str, str]]:
     """extraData の file 添付から全文抽出する（30k 切り捨てを行わない）。"""
     out: list[tuple[str, str]] = []
     for extra in message.get("extraData") or []:
         if not isinstance(extra, dict) or extra.get("type") != "file":
             continue
         source = extra.get("source") or {}
-        data = source.get("data")
-        if not data:
+        if not isinstance(source, dict):
             continue
         name = extra.get("name", "file")
-        text = extract_doc_text_full(name, source.get("mediaType", ""), data)
+        text = _extract_one_doc(name, source.get("mediaType", ""), source)
         if text:
             out.append((name, text))
     return out
+
+
+async def _extract_doc_texts_full(message: dict[str, Any]) -> list[tuple[str, str]]:
+    """PDF 抽出は重いので、アップロード時と同様に別スレッドで行う。"""
+    return await asyncio.to_thread(_extract_doc_texts_full_sync, message)
+
+
+def _messages_have_file_attachments(messages: list[dict[str, Any]]) -> bool:
+    for message in messages:
+        for extra in message.get("extraData") or []:
+            if isinstance(extra, dict) and extra.get("type") == "file":
+                source = extra.get("source") or {}
+                if isinstance(source, dict) and source.get("data"):
+                    return True
+    return False
 
 
 async def _summarize_history(messages: list[dict[str, Any]]) -> str:
@@ -486,7 +615,9 @@ async def _summarize_history(messages: list[dict[str, Any]]) -> str:
 
 
 async def _prepare_openai_messages(
-    messages: list[dict[str, Any]], model: dict[str, Any] | None
+    messages: list[dict[str, Any]],
+    model: dict[str, Any] | None,
+    events: asyncio.Queue[str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """OpenAI 形式へ変換しつつ、大きい添付はその場マップリデュースで圧縮する。
 
@@ -501,14 +632,22 @@ async def _prepare_openai_messages(
 
     result: list[dict[str, Any]] = []
     notes: list[str] = []
+    large_notice_sent = False
     for m in messages:
         role = m.get("role", "user")
         if role not in ("system", "user", "assistant"):
             role = "user"
         text = m.get("content", "") or ""
 
-        doc_texts = _extract_doc_texts_full(m)
+        doc_texts = await _extract_doc_texts_full(m)
         if doc_texts:
+            if (
+                events is not None
+                and not large_notice_sent
+                and any(len(full_text) > CHAT_DOC_INLINE_CHARS for _name, full_text in doc_texts)
+            ):
+                large_notice_sent = True
+                await events.put("large")
             parts = [text] if text else []
             for name, full_text in doc_texts:
                 ctx, note = await condense_document(name, full_text, text, _llm)
@@ -622,17 +761,7 @@ async def _prepare_stream_inputs(
     events: asyncio.Queue[str],
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """抽出と整理を行う。大きい添付と分かった時点で events へ知らせる。"""
-    has_large_docs = False
-    for message in messages:
-        for _name, full_text in _extract_doc_texts_full(message):
-            if len(full_text) > CHAT_DOC_INLINE_CHARS:
-                has_large_docs = True
-                break
-        if has_large_docs:
-            break
-    if has_large_docs:
-        await events.put("large")
-    return await _prepare_openai_messages(messages, model)
+    return await _prepare_openai_messages(messages, model, events)
 
 
 async def chat_stream(
@@ -650,6 +779,9 @@ async def chat_stream(
     """
     model_id = _resolve_model(model)
     provider = _provider_for(model_id)
+    # 抽出より先に本文を流し、中継が無通信で切らないようにする。
+    if _messages_have_file_attachments(messages):
+        yield _ndjson({"text": ""})
     events: asyncio.Queue[str] = asyncio.Queue()
     task = asyncio.create_task(_prepare_stream_inputs(messages, model, events))
     notice_sent = False

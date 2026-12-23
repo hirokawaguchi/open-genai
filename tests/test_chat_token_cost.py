@@ -24,7 +24,7 @@ def test_chat_stream_caps_output_and_keeps_usage(monkeypatch) -> None:
     llm = load_service_module("backend/app/llm.py")
     seen: dict[str, object] = {}
 
-    async def prepare(_messages, _model):
+    async def prepare(_messages, _model, _events=None):
         return [{"role": "user", "content": "hi"}], []
 
     async def lines(endpoint, payload, _timeout):

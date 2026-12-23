@@ -26,6 +26,7 @@ VENV_DIR="${ROOT_DIR}/.venv-regression-tests"
 WEB_TEST_TARGETS=(
   tests/features/team-apps/utils/endpointUrl.test.ts
   tests/hooks/useSyncUsecaseChatUrl.test.ts
+  tests/hooks/chatPredictExtraData.test.ts
   tests/utils/imageResultExtraData.test.ts
   tests/utils/ensureImagePersistTarget.test.ts
   tests/utils/copyToClipboard.test.ts

@@ -19,7 +19,7 @@ import { createChat, createMessages, predictStream, predictTitle } from '@/lib/c
 import { isApiError } from '@/lib/fetcher';
 import { decomposeId } from '@/utils/decomposeId';
 import { newId } from '@/utils/uuid';
-import { getS3Uri } from '@/lib/fileApi';
+import { toPredictExtraData } from './chatPredictExtraData';
 import {
   availableTextModelIds,
   findModelByModelId,
@@ -275,47 +275,8 @@ const useChatStore = create<{
     return messages.map((m) => {
       // LLM で推論する形式に extraData を変換する
       const convertedFiles: ExtraData[] | undefined = m.extraData
-        ?.flatMap((data): ExtraData => {
-          if (data.type === 'video') {
-            // Send S3 location for video
-            // https:// 形式の S3 URL から s3:// 形式の S3 URI に変換する
-            const s3Uri = getS3Uri(data.source.data ?? '');
-            return {
-              type: data.type,
-              name: data.name,
-              source: {
-                type: 's3',
-                mediaType: data.source.mediaType,
-                data: s3Uri,
-              },
-            };
-          } else {
-            // Otherwise (image and file) send base64 encoded data
-            // 推論する際は"data:image/png..." のといった情報は必要ないため、削除する
-            const base64EncodedData =
-              uploadedFiles
-                ?.find((uploadedFile) => uploadedFile.s3Url === data.source.data)
-                ?.base64EncodedData?.replace(/^data:(.*,)?/, '') ??
-              base64Cache?.[data.source.data]?.replace(/^data:(.*,)?/, '');
-
-            // Base64 エンコードされた画像情報を設定する
-            return {
-              type: data.type,
-              name: data.name,
-              source: {
-                type: 'base64',
-                mediaType: data.source.mediaType,
-                data: base64EncodedData ?? '',
-              },
-            };
-          }
-        })
-        .filter((data) => {
-          if (!data.source.data) {
-            return false;
-          }
-          return true;
-        });
+        ?.map((data) => toPredictExtraData(data, uploadedFiles, base64Cache))
+        .filter((data): data is ExtraData => data != null);
       return {
         role: m.role,
         content: m.content,
