@@ -16,6 +16,7 @@ import {
   useDoccheckAvailable,
   useDocdiffAvailable,
   useHoikuAvailable,
+  useKouyoubunAvailable,
   useLedgerAvailable,
   useLmsAvailable,
   useNishukanAvailable,
@@ -75,6 +76,12 @@ export const HOIKU_PATH = '/hoiku';
 
 /** 保育所入所選考 exApp の識別子（専用ページへ振り替える対象） */
 export const HOIKU_EXAPP_ID = 'hoiku';
+
+/** 公用文点検は汎用 exApp フォームではなく専用ページで提供する */
+export const KOYOUBUN_PATH = '/kouyoubun';
+
+/** 公用文点検 exApp の識別子（専用ページへ振り替える対象） */
+export const KOYOUBUN_EXAPP_ID = 'kouyoubun';
 
 /** フォームは汎用 exApp フォームではなく専用ページで提供する */
 export const PATCHFORM_PATH = '/patchform';
@@ -228,6 +235,7 @@ export const useRecommendedNavItems = (): NavLinkItem[] => {
   const doccheckAvailable = useDoccheckAvailable();
   const docdiffAvailable = useDocdiffAvailable();
   const hoikuAvailable = useHoikuAvailable();
+  const kouyoubunAvailable = useKouyoubunAvailable();
   const patchformAvailable = usePatchformAvailable();
   const ledgerAvailable = useLedgerAvailable();
   const procuretechAvailable = useProcuretechAvailable();
@@ -364,6 +372,17 @@ export const useRecommendedNavItems = (): NavLinkItem[] => {
         description: descOf(
           HOIKU_EXAPP_ID,
           '申込者データと保育所データから、点数・転園・きょうだい条件を守って入所先を割り当てます。',
+        ),
+      });
+    }
+
+    if (kouyoubunAvailable && listed(KOYOUBUN_EXAPP_ID)) {
+      items.push({
+        label: nameOf(KOYOUBUN_EXAPP_ID, '公用文点検'),
+        to: KOYOUBUN_PATH,
+        description: descOf(
+          KOYOUBUN_EXAPP_ID,
+          '公用文の表記を機械で点検し、一意に決まる直しだけを当てます。',
         ),
       });
     }
@@ -597,6 +616,7 @@ export const useRecommendedNavItems = (): NavLinkItem[] => {
     doccheckAvailable,
     docdiffAvailable,
     hoikuAvailable,
+    kouyoubunAvailable,
     patchformAvailable,
     ledgerAvailable,
     procuretechAvailable,
@@ -650,6 +670,9 @@ export const pinnedAppHref = (item: PinnedAppItem): string => {
   }
   if (item.app.value === HOIKU_EXAPP_ID) {
     return HOIKU_PATH;
+  }
+  if (item.app.value === KOYOUBUN_EXAPP_ID) {
+    return KOYOUBUN_PATH;
   }
   // フォームは専用ページへ振り替える
   if (item.app.value === PATCHFORM_EXAPP_ID) {

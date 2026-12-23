@@ -38,6 +38,7 @@ import { ChoseiPage } from '@/open-genai/chosei/ChoseiPage';
 import { DoccheckPage } from '@/open-genai/doccheck/DoccheckPage';
 import { DocdiffPage } from '@/open-genai/docdiff/DocdiffPage';
 import { HoikuPage } from '@/open-genai/hoiku/HoikuPage';
+import { KouyoubunPage } from '@/open-genai/kouyoubun/KouyoubunPage';
 import { DocmakerPage } from '@/open-genai/docmaker/DocmakerPage';
 import { KnowledgePage } from '@/open-genai/knowledge/KnowledgePage';
 import {
@@ -141,6 +142,8 @@ export const createRoutes = (): RouteObject[] => {
     { path: 'apps/:teamId/docdiff', element: <Navigate to='/docdiff' replace /> },
     { path: 'hoiku', element: <HoikuPage /> },
     { path: 'apps/:teamId/hoiku', element: <Navigate to='/hoiku' replace /> },
+    { path: 'kouyoubun', element: <KouyoubunPage /> },
+    { path: 'apps/:teamId/kouyoubun', element: <Navigate to='/kouyoubun' replace /> },
     // マイ手続き（docmaker）は独立アプリの専用ページへ（patchform-app を共有）。
     { path: 'docmaker', element: <DocmakerPage /> },
     { path: 'apps/:teamId/docmaker', element: <Navigate to='/docmaker' replace /> },

@@ -211,6 +211,8 @@ HOIKU_APP_URL = os.environ.get("HOIKU_APP_URL", "http://hoiku-app:8030/invoke")
 # カレンダー（Compose profiles: ["calendar"]）。実 API は /calendar/* プロキシ。
 CALENDAR_APP_URL = os.environ.get("CALENDAR_APP_URL", "http://calendar-app:8028/invoke")
 CALENDAR_PUBLIC_ENDPOINT = (os.environ.get("CALENDAR_PUBLIC_ENDPOINT") or "").rstrip("/")
+# 公用文点検（Compose profiles: ["kouyoubun"]）。実 API は /kouyoubun/* プロキシ。
+KOYOUBUN_APP_URL = os.environ.get("KOYOUBUN_APP_URL", "http://kouyoubun-app:8029/invoke")
 
 # ノートブック。実 API は /notebook/* プロキシ（旧 /procuretech-hearing/* はエイリアス）。
 NOTEBOOK_APP_URL = (
@@ -861,6 +863,33 @@ HOIKU_SEED: dict[str, Any] = {
     "status": "published",
 }
 
+# 公用文点検（共通アプリ）。UI は専用ページ /kouyoubun。未起動時は /health 失敗で一覧非表示。
+KOYOUBUN_SEED: dict[str, Any] = {
+    "exAppId": "kouyoubun",
+    "teamId": COMMON_TEAM_ID,
+    "exAppName": "公用文点検",
+    "endpoint": (
+        KOYOUBUN_APP_URL
+        if KOYOUBUN_APP_URL.endswith("/invoke")
+        else KOYOUBUN_APP_URL.rstrip("/") + "/invoke"
+    ),
+    "apiKey": RAG_API_KEY,
+    "config": "",
+    "placeholder": "",
+    "description": "公用文の表記を機械で点検し、一意に決まる直しだけを当てます。",
+    "howToUse": (
+        "## 使い方\n\n"
+        "- 専用ページ「公用文点検」の「案件一覧」で案件名を付けて作ります。\n"
+        "- 「点検」で本文を貼るか、txt / Markdown / Word / 文字入り PDF を入れ、型を選んで点検します。\n"
+        "- 「結果」で指摘を見ます。候補であり、最終判断は人が行います。\n"
+        "- 「出力」で一意に決まる表記だけを機械修正し、直した全文を保存します。\n"
+        "- この機能は非公式の補助です。自団体の公用文規程を優先してください。\n"
+        "- 有効化: `docker compose --profile kouyoubun up -d` または `COMPOSE_PROFILES=kouyoubun`。\n"
+    ),
+    "copyable": False,
+    "status": "published",
+}
+
 # フォーム（共通アプリ）。UI は専用ページ /patchform。Compose profile `patchform` 未起動時は
 # /health 失敗で一覧非表示。endpoint はヘルスチェック用（実 API は /patchform/* プロキシ）。
 PATCHFORM_SEED: dict[str, Any] = {
@@ -1381,6 +1410,7 @@ EXAPP_SEEDS = [
     DOCCHECK_SEED,
     DOC_DIFF_SEED,
     HOIKU_SEED,
+    KOYOUBUN_SEED,
     PATCHFORM_SEED,
     DOCMAKER_SEED,
     LEDGER_SEED,
@@ -4758,6 +4788,7 @@ def _official_service_endpoints() -> list[tuple[str, str]]:
         ("doccheck", _as_invoke_url(DOCCHECK_APP_URL)),
         ("docdiff", _as_invoke_url(DOC_DIFF_APP_URL)),
         ("hoiku", _as_invoke_url(HOIKU_APP_URL)),
+        ("kouyoubun", _as_invoke_url(KOYOUBUN_APP_URL)),
         ("patchform", _as_invoke_url(PATCHFORM_APP_URL)),
         ("docmaker", _as_invoke_url(PATCHFORM_APP_URL)),
         ("ledger", _as_invoke_url(LEDGER_APP_URL)),
@@ -13605,6 +13636,80 @@ async def _proxy_hoiku(request: Request, suffix: str) -> Response:
 @app.api_route("/hoiku/{path:path}", methods=["GET", "POST", "PATCH", "DELETE"])
 async def hoiku_proxy(path: str, request: Request) -> Response:
     return await _proxy_hoiku(request, "/" + path.lstrip("/"))
+
+
+# ---------------------------------------------------------------------------
+# 公用文点検(/kouyoubun)。監査には案件名と件数だけを残し、本文は残さない。
+# ---------------------------------------------------------------------------
+def _kouyoubun_base() -> str:
+    raw = KOYOUBUN_APP_URL
+    if raw.endswith("/invoke"):
+        raw = raw[: -len("/invoke")]
+    return raw.rstrip("/")
+
+
+async def _proxy_kouyoubun(request: Request, suffix: str) -> Response:
+    err, headers, _tenant_id = _ledger_headers(request)
+    if err:
+        return err
+    body = await request.body()
+    url = _kouyoubun_base() + suffix
+    if request.url.query:
+        url = f"{url}?{request.url.query}"
+    content_type = request.headers.get("content-type")
+    if content_type:
+        headers["Content-Type"] = content_type
+    try:
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            res = await client.request(request.method, url, headers=headers, content=body)
+    except httpx.HTTPError as exc:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "enabled": False,
+                "error": (
+                    "公用文点検サービスに接続できませんでした。"
+                    "有効化するには `docker compose --profile kouyoubun up -d` "
+                    "または `COMPOSE_PROFILES=kouyoubun` を設定してください。"
+                    f"（詳細: {exc}）"
+                ),
+            },
+        )
+    if request.method == "POST" and res.status_code == 200 and (
+        suffix.endswith("/inspect") or suffix.endswith("/fix")
+    ):
+        try:
+            data = res.json()
+        except json.JSONDecodeError:
+            data = None
+        if isinstance(data, dict):
+            summary = data.get("summary") or {}
+            try:
+                audit.record(
+                    request,
+                    action="kouyoubun.fix" if suffix.endswith("/fix") else "kouyoubun.inspect",
+                    exAppId="kouyoubun",
+                    input_text=(
+                        f"{data.get('title') or ''} / {data.get('sourceName') or ''} / "
+                        f"必須 {summary.get('必須', 0)} 推奨 {summary.get('推奨', 0)} "
+                        f"判断 {summary.get('判断', 0)}"
+                    ),
+                    output_text="",
+                    status=res.status_code,
+                )
+            except Exception:  # noqa: BLE001
+                pass
+    media = (res.headers.get("content-type") or "application/json").split(";")[0]
+    response = Response(content=res.content, status_code=res.status_code, media_type=media)
+    disposition = res.headers.get("content-disposition")
+    if disposition:
+        response.headers["Content-Disposition"] = disposition
+    return response
+
+
+@app.api_route("/kouyoubun/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+async def kouyoubun_proxy(path: str, request: Request) -> Response:
+    return await _proxy_kouyoubun(request, "/" + path.lstrip("/"))
 
 
 # ---------------------------------------------------------------------------
