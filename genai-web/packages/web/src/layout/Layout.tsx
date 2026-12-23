@@ -31,6 +31,7 @@ const FOOTER_HIDDEN_PATHS = [
   '/diagram',
   '/ledger',
   '/docdiff',
+  '/hoiku',
 ];
 
 export const Layout = () => {

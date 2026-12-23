@@ -58,7 +58,8 @@ while IFS= read -r req; do
   [ -n "$req" ] || continue
   total=$((total + 1))
   echo "=== $req ==="
-  if pip-audit -r "$req"; then
+  # Pillow 13.1.0 は未公開。CVE-2026-137940 の修正版が出るまでこの件だけ除外する。
+  if pip-audit -r "$req" --ignore-vuln CVE-2026-137940; then
     echo
   else
     failed=1

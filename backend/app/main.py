@@ -203,6 +203,8 @@ MAIL_APP_URL = os.environ.get("MAIL_APP_URL", "http://mail-app:8025/invoke")
 TALK_APP_URL = os.environ.get("TALK_APP_URL", "http://talk-app:8026/invoke")
 # 文書比較（Compose profiles: ["docdiff"]）。実 API は /docdiff/* プロキシ。
 DOC_DIFF_APP_URL = os.environ.get("DOC_DIFF_APP_URL", "http://docdiff-app:8027/invoke")
+# 保育所入所選考（Compose profiles: ["hoiku"]）。実 API は /hoiku/* プロキシ。
+HOIKU_APP_URL = os.environ.get("HOIKU_APP_URL", "http://hoiku-app:8030/invoke")
 
 # ノートブック。実 API は /notebook/* プロキシ（旧 /procuretech-hearing/* はエイリアス）。
 NOTEBOOK_APP_URL = (
@@ -826,6 +828,33 @@ DOC_DIFF_SEED: dict[str, Any] = {
     "status": "published",
 }
 
+# 保育所入所選考（共通アプリ）。UI は専用ページ /hoiku。未起動時は /health 失敗で一覧非表示。
+HOIKU_SEED: dict[str, Any] = {
+    "exAppId": "hoiku",
+    "teamId": COMMON_TEAM_ID,
+    "exAppName": "保育所入所選考",
+    "endpoint": (
+        HOIKU_APP_URL
+        if HOIKU_APP_URL.endswith("/invoke")
+        else HOIKU_APP_URL.rstrip("/") + "/invoke"
+    ),
+    "apiKey": RAG_API_KEY,
+    "config": "",
+    "placeholder": "",
+    "description": "申込者データと保育所データから、点数・転園・きょうだい条件を守って入所先を割り当てます。",
+    "howToUse": (
+        "## 使い方\n\n"
+        "- 専用ページ「保育所入所選考」で案件を作り、申込者データと保育所データを入れます。\n"
+        "- 申込者は1行が児童1人です。年齢は0〜5、点数は大きいほど優先、希望は保育所IDで書きます。\n"
+        "- 転園は在籍保育所IDに今の園を書き、その園は希望に入れません。きょうだいは同じ世帯番号にし、パターン1〜7を揃えます。\n"
+        "- データ確認のあと選考し、結果を Excel で保存します。デモデータでも試せます。画面の「データ」に列の意味があります。\n"
+        "- 計算は ChilmAI をベースにしています。最終判断は担当者が行います。\n"
+        "- 有効化: `docker compose --profile hoiku up -d` または `COMPOSE_PROFILES=hoiku`。\n"
+    ),
+    "copyable": False,
+    "status": "published",
+}
+
 # フォーム（共通アプリ）。UI は専用ページ /patchform。Compose profile `patchform` 未起動時は
 # /health 失敗で一覧非表示。endpoint はヘルスチェック用（実 API は /patchform/* プロキシ）。
 PATCHFORM_SEED: dict[str, Any] = {
@@ -1320,6 +1349,7 @@ EXAPP_SEEDS = [
     LMS_SEED,
     DOCCHECK_SEED,
     DOC_DIFF_SEED,
+    HOIKU_SEED,
     PATCHFORM_SEED,
     DOCMAKER_SEED,
     LEDGER_SEED,
@@ -4695,6 +4725,7 @@ def _official_service_endpoints() -> list[tuple[str, str]]:
         ("chosei", _as_invoke_url(CHOSEI_APP_URL)),
         ("doccheck", _as_invoke_url(DOCCHECK_APP_URL)),
         ("docdiff", _as_invoke_url(DOC_DIFF_APP_URL)),
+        ("hoiku", _as_invoke_url(HOIKU_APP_URL)),
         ("patchform", _as_invoke_url(PATCHFORM_APP_URL)),
         ("docmaker", _as_invoke_url(PATCHFORM_APP_URL)),
         ("ledger", _as_invoke_url(LEDGER_APP_URL)),
@@ -13474,6 +13505,73 @@ async def _proxy_docdiff(request: Request, suffix: str) -> Response:
 @app.api_route("/docdiff/{path:path}", methods=["GET", "POST", "PATCH", "DELETE"])
 async def docdiff_proxy(path: str, request: Request) -> Response:
     return await _proxy_docdiff(request, "/" + path.lstrip("/"))
+
+
+# ---------------------------------------------------------------------------
+# 保育所入所選考(/hoiku)。監査には案件名と件数だけを残し、児童の中身は残さない。
+# ---------------------------------------------------------------------------
+def _hoiku_base() -> str:
+    raw = HOIKU_APP_URL
+    if raw.endswith("/invoke"):
+        raw = raw[: -len("/invoke")]
+    return raw.rstrip("/")
+
+
+async def _proxy_hoiku(request: Request, suffix: str) -> Response:
+    err, headers, _tenant_id = _ledger_headers(request)
+    if err:
+        return err
+    body = await request.body()
+    url = _hoiku_base() + suffix
+    if request.url.query:
+        url = f"{url}?{request.url.query}"
+    content_type = request.headers.get("content-type")
+    if content_type:
+        headers["Content-Type"] = content_type
+    try:
+        async with httpx.AsyncClient(timeout=240.0) as client:
+            res = await client.request(request.method, url, headers=headers, content=body)
+    except httpx.HTTPError as exc:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "enabled": False,
+                "error": (
+                    "保育所入所選考サービスに接続できませんでした。"
+                    "有効化するには `docker compose --profile hoiku up -d` "
+                    "または `COMPOSE_PROFILES=hoiku` を設定してください。"
+                    f"（詳細: {exc}）"
+                ),
+            },
+        )
+    if request.method == "POST" and res.status_code == 200 and suffix.endswith("/match"):
+        try:
+            data = res.json()
+        except json.JSONDecodeError:
+            data = None
+        if isinstance(data, dict):
+            try:
+                audit.record(
+                    request,
+                    action="hoiku.match",
+                    exAppId="hoiku",
+                    input_text=str(data.get("title") or ""),
+                    output_text=f"{data.get('assigned') or 0}/{data.get('applied') or 0}",
+                    status=res.status_code,
+                )
+            except Exception:  # noqa: BLE001
+                pass
+    media = (res.headers.get("content-type") or "application/json").split(";")[0]
+    response = Response(content=res.content, status_code=res.status_code, media_type=media)
+    disposition = res.headers.get("content-disposition")
+    if disposition:
+        response.headers["Content-Disposition"] = disposition
+    return response
+
+
+@app.api_route("/hoiku/{path:path}", methods=["GET", "POST", "PATCH", "DELETE"])
+async def hoiku_proxy(path: str, request: Request) -> Response:
+    return await _proxy_hoiku(request, "/" + path.lstrip("/"))
 
 
 # ---------------------------------------------------------------------------

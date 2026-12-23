@@ -9,6 +9,7 @@ export const RECOMMENDED_APP_OPTIONS = [
   { id: 'chosei', label: '日程調整' },
   { id: 'doccheck', label: '書類読取とチェック' },
   { id: 'docdiff', label: '文書比較' },
+  { id: 'hoiku', label: '保育所入所選考' },
   { id: 'patchform', label: 'フォーム' },
   { id: 'docmaker', label: 'マイ手続き' },
   { id: 'ledger', label: '台帳' },

@@ -37,6 +37,8 @@ export const useDoccheckAvailable = (): boolean => useOptionalAppAvailable('docc
 
 export const useDocdiffAvailable = (): boolean => useOptionalAppAvailable('docdiff/config');
 
+export const useHoikuAvailable = (): boolean => useOptionalAppAvailable('hoiku/config');
+
 export const usePatchformAvailable = (): boolean => useOptionalAppAvailable('patchform/config');
 
 export const useLedgerAvailable = (): boolean => useOptionalAppAvailable('ledger/config');
