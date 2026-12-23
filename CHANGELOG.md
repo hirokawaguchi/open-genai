@@ -39,6 +39,7 @@
 
 ## [Unreleased]
 
+- 埋め込みサイドカーの torch を 2.16.0 に上げ、transformers 5.25.0 でも起動できるようにする。
 - NGINX を 1.30.9 に上げ、既知の脆弱性を解消する。
 - 文書比較とトークの画面が本番ビルドの型検査を通るようにする。
 - カレンダーを追加した。Compose profile `calendar` でオプション起動し、専用ページは `/calendar`。Google と Outlook の ICS を重ねて見られる。庁内の日程調整、課題、研修の日時は秘密の ICS URL で普段のカレンダーへ渡せる。画面はメールと同じくヘッダを小さくし、右のチャットを開閉する。詳細は [`docs/calendar.md`](docs/calendar.md)

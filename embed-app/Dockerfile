@@ -9,7 +9,8 @@ ENV PYTHONUNBUFFERED=1 \
 
 COPY requirements.txt ./
 # torch CPU ホイールを使う（GPU 不要・イメージ縮小）
-RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.5.1 \
+# transformers 5.25 は torch>=2.6 が必要。古い 2.5.1 だと起動時に落ちる。
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.16.0 \
     && pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
