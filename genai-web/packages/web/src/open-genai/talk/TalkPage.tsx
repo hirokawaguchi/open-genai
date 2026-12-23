@@ -408,7 +408,7 @@ const RoomPane = ({
     : waitingAgent || presence.agentComposing
       ? 'エージェントが回答を作成しています'
       : '';
-  const tail = messages.messages.at(-1);
+  const tail = messages.messages[messages.messages.length - 1];
   const tailKey = `${roomId}:${messages.messages.length}:${tail?.id ?? ''}:${tail?.body.length ?? 0}:${showPending ? 'p' : ''}`;
 
   const scrollToLatest = () => {

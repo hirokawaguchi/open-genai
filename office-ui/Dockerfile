@@ -67,7 +67,7 @@ RUN patch -p1 < /tmp/local-font-list.patch \
  && echo '6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2  www/fonts/OFL.txt' >> /tmp/office-fonts.sha256 \
  && sha256sum -c /tmp/office-fonts.sha256
 
-FROM nginx:1.30.7-alpine
+FROM nginx:1.30.9-alpine
 ARG IBIS_OFFICE_VERSION=0.8.10
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /src/ibis-office-${IBIS_OFFICE_VERSION}/www /usr/share/nginx/html
