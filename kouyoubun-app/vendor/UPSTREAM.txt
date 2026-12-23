@@ -1,0 +1,10 @@
+repository: https://github.com/minowatoyo/jp-kouyoubun-skill
+commit: 1385086fc4f2f9e21d37b329d5eb22ee6c100963
+fetched: 2026-12-20
+files:
+  - kouyoubun/scripts/kouyoubun_lint.py
+  - kouyoubun/scripts/joyo.txt
+  - kouyoubun/scripts/test_kouyoubun_lint.py
+  - LICENSE
+  - NOTICE.md
+規則は書き換えていない。

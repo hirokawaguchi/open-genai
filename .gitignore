@@ -69,6 +69,7 @@ deletion-report-*.txt
 !/docs/doccheck.md
 !/docs/docdiff.md
 !/docs/hoiku.md
+!/docs/kouyoubun.md
 !/docs/patchform.md
 !/docs/patchform-kmap.md
 !/docs/spark.md
