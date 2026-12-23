@@ -41,6 +41,7 @@ const FEATURE_OPTIONS = [
   { id: 'tasklog', label: '課題管理' },
   { id: 'budget', label: '自治体予算' },
   { id: 'mail', label: 'メール' },
+  { id: 'calendar', label: 'カレンダー' },
   { id: 'ssh', label: 'SSH 端末' },
   { id: 'browser', label: 'Web ブラウザ' },
   { id: 'lms', label: '研修' },

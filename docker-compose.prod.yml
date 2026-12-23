@@ -148,6 +148,10 @@ services:
       - DOC_DIFF_APP_URL=${DOC_DIFF_APP_URL:-http://docdiff-app:8027/invoke}
       # 保育所入所選考（profiles: ["hoiku"]。未起動時は専用ページが案内を表示）
       - HOIKU_APP_URL=${HOIKU_APP_URL:-http://hoiku-app:8030/invoke}
+      # カレンダー（profiles: ["calendar"]。未起動時は専用ページが案内を表示）
+      - CALENDAR_APP_URL=${CALENDAR_APP_URL:-http://calendar-app:8028/invoke}
+      - CALENDAR_PUBLIC_ENDPOINT=${CALENDAR_PUBLIC_ENDPOINT:-}
+      - CALENDAR_MODEL=${CALENDAR_MODEL:-${DEFAULT_MODEL:-qwen2.5:7b}}
       - TALK_MODEL=${TALK_MODEL:-${DEFAULT_MODEL:-qwen2.5:7b}}
       # 台帳（profiles: ["ledger"]。未起動時は専用ページが案内を表示）
       - LEDGER_APP_URL=${LEDGER_APP_URL:-http://ledger-app:8023/invoke}
@@ -933,6 +937,39 @@ services:
       start_period: 10s
     restart: unless-stopped
 
+  # 任意: カレンダー（`COMPOSE_PROFILES=calendar` または `--profile calendar`）
+  # ホストポートは公開しない。
+  calendar-app:
+    profiles: ["calendar"]
+    build: ./calendar-app
+    container_name: open-genai-calendar-app
+    environment:
+      - RAG_API_KEY=${RAG_API_KEY:-local-rag-key}
+      - INTERNAL_SIGNING_SECRET=${INTERNAL_SIGNING_SECRET:?INTERNAL_SIGNING_SECRET を設定してください}
+      - CALENDAR_SECRET=${CALENDAR_SECRET:-}
+      - CALENDAR_DB_PATH=/data/calendar.db
+      - CALENDAR_KEY_PATH=/data/calendar.key
+      - CALENDAR_ALLOW_PRIVATE=${CALENDAR_ALLOW_PRIVATE:-0}
+      - CALENDAR_REFRESH_SECONDS=${CALENDAR_REFRESH_SECONDS:-900}
+      - CALENDAR_MODEL=${CALENDAR_MODEL:-${DEFAULT_MODEL:-qwen2.5:7b}}
+      - DEFAULT_MODEL=${DEFAULT_MODEL:-qwen2.5:7b}
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      - OPENAI_BASE_URL=${OPENAI_BASE_URL:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-ollama}
+    volumes:
+      - calendar_app_data:/data
+    expose:
+      - "8028"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8028/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+
   # 任意: Web SSH（`COMPOSE_PROFILES=ssh` または `--profile ssh`）
   # ホストポートは公開しない。backend からのみ到達する。
   ssh-app:
@@ -1140,6 +1177,7 @@ volumes:
   ssh_app_data:
   mail_app_data:
   talk_app_data:
+  calendar_app_data:
   browser_app_data:
   # 旧・二週間の仕事の台帳。コンテナは起動しない。消すときはこのボリュームも明示して消す。
   nishukan_app_data:

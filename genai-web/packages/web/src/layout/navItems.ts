@@ -12,6 +12,7 @@ import {
   useBudgetAvailable,
   useMailAvailable,
   useTalkAvailable,
+  useCalendarAvailable,
   useDoccheckAvailable,
   useDocdiffAvailable,
   useHoikuAvailable,
@@ -153,6 +154,12 @@ export const TALK_PATH = '/talk';
 /** トーク exApp の識別子（専用ページへ振り替える対象） */
 export const TALK_EXAPP_ID = 'talk';
 
+/** カレンダーは汎用 exApp フォームではなく専用ページで提供する */
+export const CALENDAR_PATH = '/calendar';
+
+/** カレンダー exApp の識別子（専用ページへ振り替える対象） */
+export const CALENDAR_EXAPP_ID = 'calendar';
+
 /** 戦国国取り（お遊び）は汎用 exApp フォームではなく専用ページで提供する */
 export const SENGOKU_PATH = '/sengoku';
 
@@ -232,6 +239,7 @@ export const useRecommendedNavItems = (): NavLinkItem[] => {
   const budgetAvailable = useBudgetAvailable();
   const mailAvailable = useMailAvailable();
   const talkAvailable = useTalkAvailable();
+  const calendarAvailable = useCalendarAvailable();
   const officeAvailable = useOfficeAvailable();
   const worldmonitorAvailable = useWorldmonitorAvailable();
   const nishukanAvailable = useNishukanAvailable();
@@ -523,6 +531,17 @@ export const useRecommendedNavItems = (): NavLinkItem[] => {
       });
     }
 
+    if (calendarAvailable && listed(CALENDAR_EXAPP_ID)) {
+      items.push({
+        label: nameOf(CALENDAR_EXAPP_ID, 'カレンダー'),
+        to: CALENDAR_PATH,
+        description: descOf(
+          CALENDAR_EXAPP_ID,
+          'Google や Outlook の予定と、庁内の日時を重ねて見ます。公開 ICS を普段のカレンダーへ渡せます。',
+        ),
+      });
+    }
+
     if (sengokuAvailable && listed(SENGOKU_EXAPP_ID)) {
       items.push({
         label: nameOf(SENGOKU_EXAPP_ID, '戦国国取り'),
@@ -589,6 +608,7 @@ export const useRecommendedNavItems = (): NavLinkItem[] => {
     budgetAvailable,
     mailAvailable,
     talkAvailable,
+    calendarAvailable,
     officeAvailable,
     worldmonitorAvailable,
     nishukanAvailable,
@@ -670,6 +690,9 @@ export const pinnedAppHref = (item: PinnedAppItem): string => {
   }
   if (item.app.value === TALK_EXAPP_ID) {
     return TALK_PATH;
+  }
+  if (item.app.value === CALENDAR_EXAPP_ID) {
+    return CALENDAR_PATH;
   }
   if (item.app.value === WORLDMONITOR_EXAPP_ID) {
     return WORLDMONITOR_PATH;

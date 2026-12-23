@@ -25,6 +25,7 @@ const FOOTER_HIDDEN_PATHS = [
   '/budget',
   '/mail',
   '/talk',
+  '/calendar',
   '/worldmonitor',
   '/browser',
   '/office',
