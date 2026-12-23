@@ -114,6 +114,8 @@ services:
       - TALK_APP_URL=${TALK_APP_URL:-http://talk-app:8026/invoke}
       # 文書比較（profiles: ["docdiff"]。未起動時は専用ページが案内を表示）
       - DOC_DIFF_APP_URL=${DOC_DIFF_APP_URL:-http://docdiff-app:8027/invoke}
+      # 保育所入所選考（profiles: ["hoiku"]。未起動時は専用ページが案内を表示）
+      - HOIKU_APP_URL=${HOIKU_APP_URL:-http://hoiku-app:8030/invoke}
       - TALK_MODEL=${TALK_MODEL:-${DEFAULT_MODEL:-qwen2.5:7b}}
       # 台帳（profiles: ["ledger"]。未起動時は専用ページが案内を表示）
       - LEDGER_APP_URL=${LEDGER_APP_URL:-http://ledger-app:8023/invoke}
@@ -1154,6 +1156,31 @@ services:
       - docdiff_app_data:/data
     restart: unless-stopped
 
+  # 任意: 保育所入所選考（`docker compose --profile hoiku up -d` または COMPOSE_PROFILES=hoiku）
+  # ホストポートは公開しない。backend からのみ到達する。
+  hoiku-app:
+    profiles: ["hoiku"]
+    build:
+      context: .
+      dockerfile: hoiku-app/Dockerfile
+    container_name: open-genai-hoiku-app
+    environment:
+      - RAG_API_KEY=${RAG_API_KEY:-local-rag-key}
+      - INTERNAL_SIGNING_SECRET=${INTERNAL_SIGNING_SECRET:-dev-internal-secret-change-me}
+      - HOIKU_DB_PATH=/data/hoiku.db
+      - HOIKU_DATA_DIR=/data
+      - HOIKU_MAX_BYTES=${HOIKU_MAX_BYTES:-20971520}
+      - HOIKU_MAX_TIME_SECONDS=${HOIKU_MAX_TIME_SECONDS:-30}
+      # 自治体ごとの差し込み（overlay）。公開版には入れず、環境側で指定する。
+      # HOIKU_OVERLAY_DIR のコードを /opt/hoiku-overlay にマウントし、module:ClassName を指す。
+      - HOIKU_OVERLAY_DIR=${HOIKU_OVERLAY_DIR:-}
+      - HOIKU_CUSTOMIZATION=${HOIKU_CUSTOMIZATION:-}
+    volumes:
+      - hoiku_app_data:/data
+      # overlay のコードを読み取り専用で差し込む例（環境側の compose で指定する）:
+      # - /opt/open-genai-overlay/hoiku:/opt/hoiku-overlay:ro
+    restart: unless-stopped
+
   # ダイアグラム編集 UI。図の中身は backend の /diagrams に保存し、ここは編集画面だけを出す。
   # ホストへポートは出さず、proxy の /drawio/ からのみ届く。
   drawio:
@@ -1180,6 +1207,7 @@ volumes:
   chosei_app_data:
   doccheck_app_data:
   docdiff_app_data:
+  hoiku_app_data:
   patchform_app_data:
   ledger_app_data:
   procuretech_app_data:

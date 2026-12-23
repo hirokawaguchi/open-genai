@@ -14,6 +14,7 @@ import {
   useTalkAvailable,
   useDoccheckAvailable,
   useDocdiffAvailable,
+  useHoikuAvailable,
   useLedgerAvailable,
   useLmsAvailable,
   useNishukanAvailable,
@@ -67,6 +68,12 @@ export const DOC_DIFF_PATH = '/docdiff';
 
 /** 文書比較 exApp の識別子（専用ページへ振り替える対象） */
 export const DOC_DIFF_EXAPP_ID = 'docdiff';
+
+/** 保育所入所選考は汎用 exApp フォームではなく専用ページで提供する */
+export const HOIKU_PATH = '/hoiku';
+
+/** 保育所入所選考 exApp の識別子（専用ページへ振り替える対象） */
+export const HOIKU_EXAPP_ID = 'hoiku';
 
 /** フォームは汎用 exApp フォームではなく専用ページで提供する */
 export const PATCHFORM_PATH = '/patchform';
@@ -213,6 +220,7 @@ export const useRecommendedNavItems = (): NavLinkItem[] => {
   const imageAvailable = useImageAvailable();
   const doccheckAvailable = useDoccheckAvailable();
   const docdiffAvailable = useDocdiffAvailable();
+  const hoikuAvailable = useHoikuAvailable();
   const patchformAvailable = usePatchformAvailable();
   const ledgerAvailable = useLedgerAvailable();
   const procuretechAvailable = useProcuretechAvailable();
@@ -337,6 +345,17 @@ export const useRecommendedNavItems = (): NavLinkItem[] => {
         description: descOf(
           DOC_DIFF_EXAPP_ID,
           '新旧の文書を並べ、見出し・段落・表などの差分を確認します。',
+        ),
+      });
+    }
+
+    if (hoikuAvailable && listed(HOIKU_EXAPP_ID)) {
+      items.push({
+        label: nameOf(HOIKU_EXAPP_ID, '保育所入所選考'),
+        to: HOIKU_PATH,
+        description: descOf(
+          HOIKU_EXAPP_ID,
+          '申込者データと保育所データから、点数・転園・きょうだい条件を守って入所先を割り当てます。',
         ),
       });
     }
@@ -558,6 +577,7 @@ export const useRecommendedNavItems = (): NavLinkItem[] => {
     imageAvailable,
     doccheckAvailable,
     docdiffAvailable,
+    hoikuAvailable,
     patchformAvailable,
     ledgerAvailable,
     procuretechAvailable,
@@ -607,6 +627,9 @@ export const pinnedAppHref = (item: PinnedAppItem): string => {
   }
   if (item.app.value === DOC_DIFF_EXAPP_ID) {
     return DOC_DIFF_PATH;
+  }
+  if (item.app.value === HOIKU_EXAPP_ID) {
+    return HOIKU_PATH;
   }
   // フォームは専用ページへ振り替える
   if (item.app.value === PATCHFORM_EXAPP_ID) {

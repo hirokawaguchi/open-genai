@@ -8,3 +8,7 @@ MIT License. The original copyright notice and license are retained in
 
 Open GENAI is an UNOFFICIAL, community fork for fully-local operation and is
 NOT affiliated with, endorsed by, or supported by the Digital Agency of Japan.
+
+The optional daycare matching app (`hoiku-app`) uses the ChilmAI library
+by CyberAgent, Inc., licensed under the Apache License 2.0.
+See `hoiku-app/NOTICE.md`.

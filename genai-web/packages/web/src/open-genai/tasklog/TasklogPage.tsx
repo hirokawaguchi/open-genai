@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { PiFilePlus } from 'react-icons/pi';
 import { useSearchParams } from 'react-router';
 import { PageTitle } from '@/components/PageTitle';
+import { BreadcrumbsNav } from '@/components/ui/BreadcrumbsNav';
 import {
   CustomDialog,
   CustomDialogBody,
@@ -151,11 +152,26 @@ export const TasklogPage = () => {
 
   return (
     <LayoutBody>
-      <main className='mx-auto flex w-full max-w-(--page-width) flex-col gap-3 px-4 py-4 lg:px-6'>
+      <main className='mx-auto flex w-full max-w-(--page-width) flex-col gap-3 px-4 py-2 lg:px-6'>
         <PageTitle title={documentTitle} />
-        <div className='flex min-w-0 items-baseline gap-3'>
-          <h1 className='m-0 shrink-0 text-std-16B-170 text-solid-gray-900'>{title}</h1>
-          <p className='m-0 truncate text-dns-14N-130 text-solid-gray-600'>{description}</p>
+        <div className='shrink-0'>
+          <BreadcrumbsNav
+            items={[
+              { label: 'ホーム', to: '/' },
+              { label: title },
+            ]}
+          />
+          <div className='mt-1 flex min-w-0 items-center gap-3'>
+            <h1 className='m-0 min-w-0 shrink-0 text-std-16B-170 text-solid-gray-900'>{title}</h1>
+            {description ? (
+              <p
+                className='m-0 min-w-0 flex-1 truncate text-dns-14N-130 text-solid-gray-600'
+                title={description}
+              >
+                {description}
+              </p>
+            ) : null}
+          </div>
         </div>
         <div className='overflow-x-auto border-b border-solid-gray-300' role='tablist' aria-label='課題管理'>
           <div className='flex w-max min-w-full gap-1'>
