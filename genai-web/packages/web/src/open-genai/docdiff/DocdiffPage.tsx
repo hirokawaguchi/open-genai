@@ -142,7 +142,7 @@ const defaultCaseTitle = (existing: { title: string }[]) => {
   return `${base} (${index})`;
 };
 
-const diffTotal = (counts?: { change: number; insert: number; delete: number }) =>
+const diffTotal = (counts?: { change: number; insert: number; delete: number } | null) =>
   counts ? counts.change + counts.insert + counts.delete : 0;
 
 const FilePick = ({
@@ -495,13 +495,15 @@ const scrollBlockInto = (scrollerId: string, blockId: string) => {
   root.scrollTo({ top: Math.max(0, top - 8), behavior: 'smooth' });
 };
 
+type PageBox = { id: string; bbox: number[]; active: boolean; image?: boolean; diffId?: string };
+
 const pageBoxes = (
   blocks: DocdiffBlock[] | undefined,
   page: number,
   activeIds: Set<string>,
   diffByBlock: Map<string, string>,
-) =>
-  (blocks || []).flatMap((block) => {
+): PageBox[] =>
+  (blocks || []).flatMap((block): PageBox[] => {
     if (block.page !== page || !block.bbox) return [];
     if (activeIds.has(block.id)) {
       return [{ id: block.id, bbox: block.bbox, active: true, diffId: diffByBlock.get(block.id) }];
@@ -522,7 +524,7 @@ const PageSheet = ({
   comparisonId: string;
   side: 'old' | 'new';
   page: number;
-  boxes: Array<{ id: string; bbox: number[]; active: boolean; image?: boolean; diffId?: string }>;
+  boxes: PageBox[];
   onOpen: (diffId: string, node: HTMLElement) => void;
 }) => {
   const [url, setUrl] = useState('');
