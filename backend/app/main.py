@@ -59,6 +59,7 @@ from . import (
     talk_agent,
     talk_bridge,
     talk_exec,
+    calendar_overlay,
     llm,
     ngwords,
     objstore,
@@ -110,6 +111,8 @@ PUBLIC_PATH_PREFIXES = (
     # 定型の受付鍵だけで呼ぶ。画面のボタンはログイン側の /nishukan/templates/.../arrivals。
     "/nishukan/arrivals/",
     "/tasklog/arrivals/",
+    # Google / Outlook が秘密トークン付き ICS を取りに来る。ログインは求めない。
+    "/calendar/feeds/",
 )
 
 
@@ -205,6 +208,9 @@ TALK_APP_URL = os.environ.get("TALK_APP_URL", "http://talk-app:8026/invoke")
 DOC_DIFF_APP_URL = os.environ.get("DOC_DIFF_APP_URL", "http://docdiff-app:8027/invoke")
 # 保育所入所選考（Compose profiles: ["hoiku"]）。実 API は /hoiku/* プロキシ。
 HOIKU_APP_URL = os.environ.get("HOIKU_APP_URL", "http://hoiku-app:8030/invoke")
+# カレンダー（Compose profiles: ["calendar"]）。実 API は /calendar/* プロキシ。
+CALENDAR_APP_URL = os.environ.get("CALENDAR_APP_URL", "http://calendar-app:8028/invoke")
+CALENDAR_PUBLIC_ENDPOINT = (os.environ.get("CALENDAR_PUBLIC_ENDPOINT") or "").rstrip("/")
 
 # ノートブック。実 API は /notebook/* プロキシ（旧 /procuretech-hearing/* はエイリアス）。
 NOTEBOOK_APP_URL = (
@@ -1179,6 +1185,31 @@ TALK_SEED: dict[str, Any] = {
     "status": "published",
 }
 
+# カレンダー（共通アプリ）。UI は専用ページ /calendar。未起動時は /health 失敗で一覧非表示。
+CALENDAR_SEED: dict[str, Any] = {
+    "exAppId": "calendar",
+    "teamId": COMMON_TEAM_ID,
+    "exAppName": "カレンダー",
+    "endpoint": (
+        CALENDAR_APP_URL
+        if CALENDAR_APP_URL.endswith("/invoke")
+        else CALENDAR_APP_URL.rstrip("/") + "/invoke"
+    ),
+    "apiKey": RAG_API_KEY,
+    "config": "",
+    "placeholder": "",
+    "description": "Google や Outlook の予定と、庁内の日時を重ねて見ます。公開 ICS を普段のカレンダーへ渡せます。",
+    "howToUse": (
+        "## 使い方\n\n"
+        "- 専用ページ「カレンダー」で、普段の Google / Outlook の ICS を登録します。\n"
+        "- 公開 ICS の URL を、普段のカレンダーに「URL で追加」します。\n"
+        "- 右端のチャットが、表示中の予定について答えます。\n"
+        "- 有効化: `docker compose --profile calendar up -d` または `COMPOSE_PROFILES=calendar`。\n"
+    ),
+    "copyable": False,
+    "status": "published",
+}
+
 WORLDMONITOR_SEED: dict[str, Any] = {
     "exAppId": "worldmonitor",
     "teamId": COMMON_TEAM_ID,
@@ -1362,6 +1393,7 @@ EXAPP_SEEDS = [
     BUDGET_SEED,
     MAIL_SEED,
     TALK_SEED,
+    CALENDAR_SEED,
     WORLDMONITOR_SEED,
     OFFICE_WORD_SEED,
     OFFICE_EXCEL_SEED,
@@ -4738,6 +4770,7 @@ def _official_service_endpoints() -> list[tuple[str, str]]:
         ("budget", _as_invoke_url(BUDGET_APP_URL)),
         ("mail", _as_invoke_url(MAIL_APP_URL)),
         ("talk", _as_invoke_url(TALK_APP_URL)),
+        ("calendar", _as_invoke_url(CALENDAR_APP_URL)),
         ("worldmonitor", f"{WORLDMONITOR_UPSTREAM}/invoke"),
         ("office-word", f"{OFFICE_UPSTREAM}/invoke"),
         ("office-excel", f"{OFFICE_UPSTREAM}/invoke"),
@@ -14616,3 +14649,415 @@ async def talk_root(request: Request) -> Response:
 @app.api_route("/talk/{path:path}", methods=["GET", "POST", "PATCH", "PUT", "DELETE"])
 async def talk_proxy(path: str, request: Request) -> Response:
     return await _proxy_talk(request, "/" + path.lstrip("/"))
+
+
+# ---------------------------------------------------------------------------
+# カレンダー専用ページ(/calendar)。連携 URL と予定の題名は監査に残さない。
+# 公開フィードだけはログインなしで、トークンで返す。
+# ---------------------------------------------------------------------------
+_CALENDAR_TOKEN = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
+
+
+def _calendar_base() -> str:
+    raw = CALENDAR_APP_URL
+    if raw.endswith("/invoke"):
+        raw = raw[: -len("/invoke")]
+    return raw.rstrip("/")
+
+
+def _calendar_model_id() -> str:
+    chosen = (os.environ.get("CALENDAR_MODEL") or "").strip()
+    return chosen or (os.environ.get("DEFAULT_MODEL") or "qwen2.5:7b").strip()
+
+
+def _calendar_headers(request: Request) -> tuple[JSONResponse | None, dict[str, str], str]:
+    claims = _claims_from_request(request)
+    user_id = _user_id(claims)
+    if not user_id:
+        return JSONResponse(status_code=401, content={"error": "認証が必要です"}), {}, ""
+    tenant_id = _active_tenant_id(user_id, claims)
+    groups_str = ",".join(claims.get("groups") or [])
+    team_ids = _user_team_ids_str(user_id)
+    headers = {
+        "x-api-key": RAG_API_KEY,
+        "x-user-id": user_id,
+        "x-user-groups": groups_str,
+        "x-user-tags": team_ids,
+        "x-scope": tenant_id,
+        **intauth.signed_headers(user_id, groups_str, tenant_id, team_ids),
+    }
+    return None, headers, tenant_id
+
+
+def _calendar_identity(request: Request) -> dict[str, Any]:
+    claims = _claims_from_request(request)
+    user_id = _user_id(claims)
+    return {
+        "userId": user_id,
+        "tenantId": _active_tenant_id(user_id, claims),
+        "groups": list(claims.get("groups") or []),
+        "name": claims.get("name") or user_id,
+        "email": claims.get("email") or user_id,
+        "systemAdmin": _is_system_admin(claims),
+    }
+
+
+def _calendar_claims(identity: dict[str, Any]) -> dict[str, Any]:
+    groups = [str(item) for item in (identity.get("groups") or []) if item]
+    if identity.get("systemAdmin") and "SystemAdminGroup" not in groups:
+        groups.append("SystemAdminGroup")
+    user_id = str(identity.get("userId") or "")
+    return {
+        "sub": user_id,
+        "email": str(identity.get("email") or user_id),
+        "name": str(identity.get("name") or user_id),
+        "groups": groups,
+    }
+
+
+def _calendar_json(body: bytes) -> dict[str, Any]:
+    if not body:
+        return {}
+    try:
+        data = json.loads(body)
+    except json.JSONDecodeError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _calendar_action(method: str, suffix: str) -> str:
+    if method == "POST" and suffix == "/sources":
+        return "calendar.source.create"
+    if method == "DELETE" and suffix.startswith("/sources/"):
+        return "calendar.source.delete"
+    if method == "GET" and suffix == "/feed":
+        return "calendar.feed.issue"
+    if method == "POST" and suffix == "/feed/rotate":
+        return "calendar.feed.rotate"
+    if method == "POST" and suffix == "/events":
+        return "calendar.event.create"
+    if method == "PATCH" and suffix.startswith("/events/"):
+        return "calendar.event.update"
+    if method == "DELETE" and suffix.startswith("/events/"):
+        return "calendar.event.delete"
+    return ""
+
+
+def _calendar_audit(request: Request, action: str, status: int, detail: str) -> None:
+    try:
+        audit.record(
+            request,
+            action=action,
+            usecase="/calendar",
+            exAppId="calendar",
+            status=status,
+            input_text=detail,
+        )
+    except Exception:  # noqa: BLE001
+        print("[calendar] 監査ログの記録に失敗")
+
+
+def _calendar_model_denied(claims: dict[str, Any]) -> str | None:
+    model_id = _calendar_model_id()
+    tenant_id = _active_tenant_id(_user_id(claims), claims)
+    if policy.is_model_allowed(
+        _user_scope_ids(claims), _is_system_admin(claims), model_id, tenant_id
+    ):
+        return None
+    return f"モデル「{model_id}」の利用は許可されていません（管理者にお問い合わせください）。"
+
+
+def _calendar_feed_url(token: str, request: Request | None = None) -> str:
+    if CALENDAR_PUBLIC_ENDPOINT:
+        return f"{CALENDAR_PUBLIC_ENDPOINT}/feeds/{token}.ics"
+    if request is not None:
+        prefix = (request.headers.get("x-forwarded-prefix") or "/api").rstrip("/")
+        host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
+        proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+        if host:
+            return f"{proto}://{host}{prefix}/calendar/feeds/{token}.ics"
+    return f"/api/calendar/feeds/{token}.ics"
+
+
+async def _calendar_get_json(url: str, headers: dict[str, str]) -> dict[str, Any] | None:
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            res = await client.get(url, headers=headers)
+    except httpx.HTTPError:
+        return None
+    if res.status_code != 200:
+        return None
+    try:
+        data = res.json()
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _calendar_chosei_headers(claims: dict[str, Any]) -> dict[str, str]:
+    user_id = _user_id(claims)
+    groups_str = ",".join(claims.get("groups") or [])
+    team_ids = _user_team_ids_str(user_id)
+    return {
+        "x-api-key": RAG_API_KEY,
+        "x-user-id": user_id,
+        "x-user-groups": groups_str,
+        "x-user-tags": team_ids,
+        "x-user-teams": _user_teams_header(user_id),
+        "x-scope": COMMON_TEAM_ID,
+        **intauth.signed_headers(user_id, groups_str, COMMON_TEAM_ID, team_ids),
+    }
+
+
+def _calendar_tasklog_headers(claims: dict[str, Any]) -> dict[str, str] | None:
+    user_id = _user_id(claims)
+    if not user_id:
+        return None
+    payload = _nishukan_access_payload(user_id, claims)
+    raw = base64.b64encode(
+        json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    ).decode("ascii")
+    scope = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    groups_str = ",".join(claims.get("groups") or [])
+    team_ids = _user_team_ids_str(user_id)
+    return {
+        "x-api-key": RAG_API_KEY,
+        "x-user-id": user_id,
+        "x-user-groups": groups_str,
+        "x-user-tags": team_ids,
+        "x-scope": scope,
+        "x-tasklog-access": raw,
+        **intauth.signed_headers(user_id, groups_str, scope, team_ids),
+    }
+
+
+def _calendar_lms_headers(claims: dict[str, Any]) -> dict[str, str] | None:
+    user_id = _user_id(claims)
+    payload = _lms_access_payload(user_id, claims)
+    if payload is None:
+        return None
+    raw = base64.b64encode(
+        json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    ).decode("ascii")
+    scope = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    groups_str = ",".join(claims.get("groups") or [])
+    team_ids = _user_team_ids_str(user_id)
+    return {
+        "x-api-key": RAG_API_KEY,
+        "x-user-id": user_id,
+        "x-user-groups": groups_str,
+        "x-user-tags": team_ids,
+        "x-scope": scope,
+        "x-lms-access": raw,
+        **intauth.signed_headers(user_id, groups_str, scope, team_ids),
+    }
+
+
+async def _calendar_collect_overlay(claims: dict[str, Any]) -> list[dict[str, Any]]:
+    user_id = _user_id(claims)
+    events: list[dict[str, Any]] = []
+    listed = await _calendar_get_json(_chosei_app_url("/events"), _calendar_chosei_headers(claims))
+    rows = listed.get("events") if listed and isinstance(listed.get("events"), list) else []
+    for item in rows[:50]:
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        detail = await _calendar_get_json(
+            _chosei_app_url(f"/events/{item['id']}"), _calendar_chosei_headers(claims)
+        )
+        if detail:
+            events.extend(calendar_overlay.chosei_events(detail))
+    tasklog_headers = _calendar_tasklog_headers(claims)
+    if tasklog_headers:
+        home = await _calendar_get_json(_tasklog_app_url("/home"), tasklog_headers)
+        teams = home.get("teams") if home and isinstance(home.get("teams"), list) else []
+        team_ids = [str(team.get("teamId") or "") for team in teams if isinstance(team, dict)]
+        if not team_ids and home:
+            team_ids = [str(home.get("teamId") or "")]
+        seen_teams: set[str] = set()
+        issues: list[dict[str, Any]] = []
+        for team_id in team_ids:
+            if not team_id or team_id in seen_teams:
+                continue
+            seen_teams.add(team_id)
+            payload = home if home and home.get("teamId") == team_id else await _calendar_get_json(
+                _tasklog_app_url("/home") + f"?teamId={quote(team_id)}", tasklog_headers
+            )
+            if payload:
+                issues.extend(calendar_overlay.collect_tasklog_issues(payload))
+        events.extend(calendar_overlay.tasklog_events(issues, user_id))
+    lms_headers = _calendar_lms_headers(claims)
+    if lms_headers:
+        home = await _calendar_get_json(_lms_app_url("/home"), lms_headers)
+        learning = home.get("learning") if home and isinstance(home.get("learning"), list) else []
+        events.extend(calendar_overlay.lms_events(learning))
+    return events
+
+
+async def _calendar_save_context(
+    headers: dict[str, str], identity: dict[str, Any], overlay: list[dict[str, Any]]
+) -> None:
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            await client.put(
+                f"{_calendar_base()}/feed/context",
+                headers={**headers, "Content-Type": "application/json"},
+                json={"identity": identity, "overlay": overlay},
+            )
+    except httpx.HTTPError:
+        print("[calendar] フィード文脈の保存に失敗")
+
+
+async def _proxy_calendar(request: Request, suffix: str) -> Response:
+    err, headers, tenant_id = _calendar_headers(request)
+    if err:
+        return err
+    body = await request.body()
+    data = _calendar_json(body)
+    action = _calendar_action(request.method, suffix)
+    claims = _claims_from_request(request)
+    if request.method == "POST" and suffix.endswith("/chat"):
+        denied = _calendar_model_denied(claims)
+        if denied:
+            return JSONResponse(status_code=403, content={"error": denied})
+        messages = data.get("messages") if isinstance(data.get("messages"), list) else []
+        user_text = ""
+        for item in reversed(messages):
+            if isinstance(item, dict) and item.get("role") == "user":
+                user_text = str(item.get("content") or "")
+                break
+        blocked, reason = ngwords.check(f"{user_text}\n{data.get('agenda') or ''}", tenant_id)
+        if blocked:
+            _calendar_audit(request, "input.blocked", 403, "")
+            return JSONResponse(
+                status_code=403,
+                content={"error": reason or "入力に使用できない語句が含まれています。"},
+            )
+    if request.method in {"POST", "PATCH"} and suffix.startswith("/events"):
+        blocked, reason = ngwords.check(
+            f"{data.get('title') or ''}\n{data.get('notes') or ''}\n{data.get('location') or ''}",
+            tenant_id,
+        )
+        if blocked:
+            if action:
+                _calendar_audit(request, action, 403, "")
+            return JSONResponse(
+                status_code=403,
+                content={"error": reason or "入力に使用できない語句が含まれています。"},
+            )
+    url = _calendar_base() + suffix
+    if request.url.query:
+        url = f"{url}?{request.url.query}"
+    content_type = request.headers.get("content-type")
+    if content_type:
+        headers["Content-Type"] = content_type
+    try:
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            res = await client.request(request.method, url, headers=headers, content=body)
+    except httpx.HTTPError as exc:
+        if action:
+            _calendar_audit(request, action, 503, "")
+        return JSONResponse(
+            status_code=503,
+            content={
+                "enabled": False,
+                "error": (
+                    "カレンダーサービスに接続できませんでした。"
+                    "有効化するには `docker compose --profile calendar up -d` "
+                    "または `COMPOSE_PROFILES=calendar` を設定してください。"
+                    f"（詳細: {exc}）"
+                ),
+            },
+        )
+    if action:
+        detail = ""
+        if action.startswith("calendar.source.") and suffix.startswith("/sources/"):
+            detail = f"id={suffix.rsplit('/', 1)[-1]}"
+        elif action.startswith("calendar.event.") and suffix.startswith("/events/"):
+            detail = f"id={suffix.rsplit('/', 1)[-1]}"
+        _calendar_audit(request, action, res.status_code, detail)
+    media = (res.headers.get("content-type") or "application/json").split(";")[0]
+    if request.method == "GET" and suffix in {"/config", "/events", "/feed"} and res.status_code == 200:
+        payload = _calendar_json(res.content)
+        if suffix == "/config":
+            payload["publicEndpoint"] = CALENDAR_PUBLIC_ENDPOINT
+            payload["overlayCalendars"] = list(calendar_overlay.OVERLAY_CALENDARS)
+            return JSONResponse(content=payload)
+        identity = _calendar_identity(request)
+        overlay = await _calendar_collect_overlay(claims)
+        await _calendar_save_context(headers, identity, overlay)
+        if suffix == "/feed":
+            token = str(payload.get("token") or "")
+            payload["url"] = _calendar_feed_url(token, request) if token else ""
+            payload.pop("token", None)
+            return JSONResponse(content=payload)
+        events = payload.get("events") if isinstance(payload.get("events"), list) else []
+        payload["events"] = events + overlay
+        payload["overlayCalendars"] = list(calendar_overlay.OVERLAY_CALENDARS)
+        return JSONResponse(content=payload)
+    if request.method == "POST" and suffix == "/feed/rotate" and res.status_code == 200:
+        payload = _calendar_json(res.content)
+        token = str(payload.get("token") or "")
+        identity = _calendar_identity(request)
+        overlay = await _calendar_collect_overlay(claims)
+        await _calendar_save_context(headers, identity, overlay)
+        return JSONResponse(content={"url": _calendar_feed_url(token, request) if token else ""})
+    response = Response(content=res.content, status_code=res.status_code, media_type=media)
+    disposition = res.headers.get("content-disposition")
+    if disposition:
+        response.headers["Content-Disposition"] = disposition
+    return response
+
+
+@app.get("/calendar/feeds/{name}")
+async def calendar_public_feed(name: str) -> Response:
+    token = name[:-4] if name.endswith(".ics") else ""
+    if not token or not _CALENDAR_TOKEN.fullmatch(token):
+        return JSONResponse(status_code=404, content={"error": "フィードが見つかりません"})
+    key_headers = {"x-api-key": RAG_API_KEY}
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            owner_res = await client.get(
+                f"{_calendar_base()}/internal/feeds/{token}", headers=key_headers
+            )
+    except httpx.HTTPError:
+        return JSONResponse(status_code=503, content={"error": "カレンダーサービスに接続できませんでした"})
+    if owner_res.status_code != 200:
+        return JSONResponse(status_code=404, content={"error": "フィードが見つかりません"})
+    owner = _calendar_json(owner_res.content)
+    identity = owner.get("identity") if isinstance(owner.get("identity"), dict) else {}
+    if identity.get("userId"):
+        overlay = await _calendar_collect_overlay(_calendar_claims(identity))
+        try:
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                await client.put(
+                    f"{_calendar_base()}/internal/feeds/{token}/overlay",
+                    headers={**key_headers, "Content-Type": "application/json"},
+                    json={"overlay": overlay},
+                )
+        except httpx.HTTPError:
+            print("[calendar] 公開フィードの重ね予定を更新できませんでした")
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            ics_res = await client.get(
+                f"{_calendar_base()}/internal/feeds/{token}/ics", headers=key_headers
+            )
+    except httpx.HTTPError:
+        return JSONResponse(status_code=503, content={"error": "カレンダーサービスに接続できませんでした"})
+    if ics_res.status_code != 200:
+        return JSONResponse(status_code=404, content={"error": "フィードが見つかりません"})
+    return Response(
+        content=ics_res.content,
+        media_type="text/calendar; charset=utf-8",
+        headers={"Content-Disposition": 'inline; filename="calendar.ics"'},
+    )
+
+
+@app.api_route("/calendar", methods=["GET", "POST", "PATCH", "PUT", "DELETE"])
+async def calendar_root(request: Request) -> Response:
+    return await _proxy_calendar(request, "")
+
+
+@app.api_route("/calendar/{path:path}", methods=["GET", "POST", "PATCH", "PUT", "DELETE"])
+async def calendar_proxy(path: str, request: Request) -> Response:
+    return await _proxy_calendar(request, "/" + path.lstrip("/"))
+
