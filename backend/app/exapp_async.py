@@ -7,7 +7,7 @@ AI アプリ API 仕様の「非同期処理の場合」に沿い、受け付け
 from __future__ import annotations
 
 import asyncio
-import json
+import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -116,11 +116,16 @@ def resolve_status_url(status_url: Any, endpoint: str) -> str:
     return str(resolved)
 
 
+def safe_text(value: str) -> str:
+    """JSON の単独サロゲートを、履歴に保存できる文字に置き換える。"""
+    return value.encode("utf-8", errors="replace").decode("utf-8")
+
+
 def accepted_message(data: dict[str, Any]) -> str:
     """受付時に画面へ出す文言。"""
     outputs = data.get("outputs")
     if isinstance(outputs, str) and outputs.strip():
-        return outputs
+        return safe_text(outputs)
     return ACCEPTED_MESSAGE
 
 
@@ -135,10 +140,15 @@ def normalize_artifacts(artifacts: Any) -> Any:
     for item in artifacts:
         if not isinstance(item, dict):
             continue
-        art = {k: v for k, v in item.items() if k != "contents"}
+        # 外部の object_key を履歴の削除処理に渡さない。
+        art = {
+            k: safe_text(item[k])
+            for k in ("display_name", "mime_type", "file_url")
+            if isinstance(item.get(k), str)
+        }
         content = item.get("content") or item.get("contents")
         if isinstance(content, str) and content:
-            art["content"] = content
+            art["content"] = safe_text(content)
             if not art.get("mime_type"):
                 name = str(art.get("display_name") or "")
                 ext = name.rpartition(".")[2].lower() if "." in name else ""
@@ -152,7 +162,7 @@ def _clip(value: Any) -> str:
 
 
 async def _request_status(
-    url: str, headers: dict[str, str]
+    url: str, headers: dict[str, str], label: str
 ) -> tuple[str, dict[str, Any]]:
     """1 回問い合わせ、(結果の種類, 応答) を返す。
 
@@ -164,14 +174,14 @@ async def _request_status(
         ) as client:
             res = await client.get(url, headers=headers)
     except httpx.HTTPError as e:
-        print(f"[exapps-async] 問い合わせの接続失敗: {e!r}")
+        print(f"[exapps-async] {label} 問い合わせの接続失敗: {e!r}")
         return "retry", {}
     if 300 <= res.status_code < 400:
-        print(f"[exapps-async] リダイレクトは追いません status={res.status_code}")
+        print(f"[exapps-async] {label} リダイレクトは追いません status={res.status_code}")
         return "redirect", {}
-    if res.status_code != 200:
+    if not res.is_success:
         print(
-            f"[exapps-async] 問い合わせ失敗 status={res.status_code} "
+            f"[exapps-async] {label} 問い合わせ失敗 status={res.status_code} "
             f"body={_clip(res.text)}"
         )
         if res.status_code >= 500 or res.status_code in _RETRYABLE_STATUS:
@@ -179,7 +189,7 @@ async def _request_status(
         return "bad", {}
     try:
         data = res.json()
-    except (json.JSONDecodeError, UnicodeDecodeError):
+    except (ValueError, RecursionError):
         data = None
     if not isinstance(data, dict) or data.get("status") not in (
         "PENDING",
@@ -187,9 +197,19 @@ async def _request_status(
         "COMPLETED",
         "ERROR",
     ):
-        print(f"[exapps-async] 問い合わせの応答が不正です body={_clip(res.text)}")
+        print(f"[exapps-async] {label} 問い合わせの応答が不正です body={_clip(res.text)}")
         return "bad", {}
     return "ok", data
+
+
+def check_origin(app_def: dict[str, Any] | None, origin: str) -> str:
+    """受付時のオリジンと一致する現在の endpoint を返す。"""
+    if app_def is None:
+        raise StatusUrlError("AI アプリが削除されました")
+    endpoint = str(app_def.get("endpoint") or "")
+    if endpoint_origin(endpoint) != origin:
+        raise StatusUrlError("受付後に endpoint の接続先が変わりました")
+    return endpoint
 
 
 async def poll_until_done(
@@ -201,6 +221,7 @@ async def poll_until_done(
     load_app: Callable[[], dict[str, Any] | None],
     is_alive: Callable[[], bool],
     report: Callable[[str, str | None], bool],
+    label: str = "",
 ) -> PollResult:
     """完了・エラー・期限切れ・履歴の削除のいずれかまで問い合わせる。
 
@@ -215,25 +236,38 @@ async def poll_until_done(
         await asyncio.sleep(max(0.0, min(interval, deadline - time.time())))
         interval = min(interval * POLL_INTERVAL_FACTOR, POLL_INTERVAL_MAX_SECONDS)
 
-        if not is_alive():
-            return PollResult("DELETED")
-        app_def = load_app()
-        if app_def is None:
-            print("[exapps-async] AI アプリが削除されたため中止します")
-            return PollResult("ERROR", error_code="WORKFLOW_ERROR")
-        endpoint = str(app_def.get("endpoint") or "")
         try:
-            if endpoint_origin(endpoint) != origin:
-                raise StatusUrlError("受付後に endpoint の接続先が変わりました")
+            if not is_alive():
+                return PollResult("DELETED")
+            app_def = load_app()
+            endpoint = check_origin(app_def, origin)
             url = resolve_status_url(status_url, endpoint)
+        except sqlite3.OperationalError as e:
+            print(f"[exapps-async] {label} 履歴またはアプリの確認に失敗: {e}")
+            if time.time() >= deadline:
+                return PollResult("ERROR", error_code="WORKFLOW_ERROR")
+            continue
         except StatusUrlError as e:
-            print(f"[exapps-async] 問い合わせを中止します: {e}")
+            print(f"[exapps-async] {label} 問い合わせを中止します: {e}")
             return PollResult("ERROR", error_code="WORKFLOW_ERROR")
 
-        kind, data = await _request_status(
-            url,
-            {"x-api-key": str(app_def.get("apiKey") or ""), "x-user-id": user_id},
-        )
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            print(f"[exapps-async] {label} 期限までに完了しませんでした")
+            return PollResult("ERROR", error_code="WORKFLOW_ERROR")
+        try:
+            async with asyncio.timeout(min(POLL_REQUEST_TIMEOUT, remaining)):
+                kind, data = await _request_status(
+                    url,
+                    {"x-api-key": str(app_def.get("apiKey") or ""), "x-user-id": user_id},
+                    label,
+                )
+        except TimeoutError:
+            print(f"[exapps-async] {label} 問い合わせがタイムアウトしました")
+            kind, data = "retry", {}
+        if time.time() >= deadline:
+            print(f"[exapps-async] {label} 期限までに完了しませんでした")
+            return PollResult("ERROR", error_code="WORKFLOW_ERROR")
         if kind == "redirect":
             return PollResult("ERROR", error_code="WORKFLOW_ERROR")
         if kind == "bad":
@@ -248,7 +282,7 @@ async def poll_until_done(
                 return PollResult("COMPLETED", data)
             if status == "ERROR":
                 print(
-                    f"[exapps-async] AI アプリがエラーを返しました "
+                    f"[exapps-async] {label} AI アプリがエラーを返しました "
                     f"error={_clip(data.get('error'))}"
                 )
                 return PollResult("ERROR", data, str(data.get("error_code") or ""))
@@ -256,13 +290,12 @@ async def poll_until_done(
             if not isinstance(progress, str) or not progress.strip():
                 # 待機中は受付時の文言を残す
                 progress = None if status == "PENDING" else PROGRESS_MESSAGE
-            if not report(
-                "ACCEPTED" if status == "PENDING" else "IN_PROGRESS", progress
-            ):
-                return PollResult("DELETED")
-        if time.time() >= deadline:
-            print("[exapps-async] 期限までに完了しませんでした")
-            return PollResult(
-                "ERROR",
-                error_code="CONNECTION" if kind == "retry" else "WORKFLOW_ERROR",
-            )
+            if progress is not None:
+                progress = safe_text(progress)
+            try:
+                if not report(
+                    "ACCEPTED" if status == "PENDING" else "IN_PROGRESS", progress
+                ):
+                    return PollResult("DELETED")
+            except sqlite3.OperationalError as e:
+                print(f"[exapps-async] {label} 進捗の保存に失敗: {e}")

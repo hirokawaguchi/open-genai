@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import sqlite3
 import sys
 import threading
 import time
@@ -62,7 +63,7 @@ class MockApp:
                 pass
 
             def _send(self, status: int, body: object) -> None:
-                raw = json.dumps(body, ensure_ascii=False).encode()
+                raw = json.dumps(body).encode()
                 self.send_response(status)
                 self.send_header("content-type", "application/json")
                 self.send_header("content-length", str(len(raw)))
@@ -157,14 +158,14 @@ def _client(env):
     return TestClient(env.main.app)
 
 
-def _invoke(client, env, *, user="user-1", host="tenant.example.jp"):
+def _invoke(client, env, *, user="user-1", host="tenant.example.jp", inputs=None):
     return client.post(
         "/exapps/invoke",
         headers={"authorization": f"Bearer {user}", "x-forwarded-host": host},
         json={
             "teamId": env.ts.COMMON_TEAM_ID,
             "exAppId": env.app["exAppId"],
-            "inputs": {"question": "日本の歴史について"},
+            "inputs": inputs or {"question": "日本の歴史について"},
         },
     )
 
@@ -284,6 +285,7 @@ def test_app_error_detail_stays_in_the_server_log(env, mock_app, capsys) -> None
     "body",
     [
         {"outputs": "受付"},
+        {"error_code": "RATE_LIMIT"},
         {"status_url": "https://evil.example.jp/status/1"},
         {"status_url": "//evil.example.jp/status/1"},
         ["x"],
@@ -371,7 +373,7 @@ def test_deleted_history_stops_polling(env, mock_app) -> None:
         )
         _wait(lambda: not env.main._async_exapp_tasks)
         assert _history(client, env, created) is None
-    assert _audits(env) == []
+    assert [a["status"] for a in _audits(env)] == [499]
 
 
 def test_result_deleted_during_the_last_step_leaves_no_file(
@@ -379,11 +381,6 @@ def test_result_deleted_during_the_last_step_leaves_no_file(
 ) -> None:
     _fake_storage(env, monkeypatch)
     deleted: list[str] = []
-    monkeypatch.setattr(
-        env.main.objstore,
-        "keys_from_artifacts",
-        lambda arts: [a["object_key"] for a in arts or []],
-    )
     monkeypatch.setattr(env.main.objstore, "delete_keys", deleted.extend)
     put = env.main.objstore.put_and_presign
 
@@ -537,3 +534,230 @@ def test_whisper_interruption_is_still_an_error(env, mock_app) -> None:
         "ERROR",
         env.main.WHISPER_INTERRUPTED_MESSAGE,
     )
+
+
+def test_pending_202_is_a_valid_status_response(env, mock_app):
+    mock_app.replies = [(202, {"status": "PENDING"})] * 6 + [
+        (200, {"status": "COMPLETED", "outputs": "結果"})
+    ]
+    with _client(env) as client:
+        created = _invoke(client, env).json()["createdDate"]
+        assert _wait_closed(client, env, created)["outputs"] == "結果"
+    assert len(mock_app.polls) == 7
+
+
+@pytest.mark.parametrize("stage", ["IN_PROGRESS", "COMPLETED"])
+def test_temporary_database_error_does_not_lose_the_result(env, mock_app, monkeypatch, stage):
+    stored = _fake_storage(env, monkeypatch)
+    mock_app.replies = [
+        (200, {"status": "IN_PROGRESS"}),
+        (200, _completed_with("dummy-report.pdf")),
+    ]
+    update = env.ts.update_exapp_history
+    failures = []
+
+    def _fail_once(*args, **kw):
+        if kw.get("status") == stage and len(failures) < (4 if stage == "COMPLETED" else 1):
+            failures.append(stage)
+            raise sqlite3.OperationalError("database is locked")
+        return update(*args, **kw)
+
+    monkeypatch.setattr(env.ts, "update_exapp_history", _fail_once)
+    with _client(env) as client:
+        created = _invoke(client, env).json()["createdDate"]
+        assert _wait_closed(client, env, created)["status"] == "COMPLETED"
+        _wait(lambda: _audits(env))
+    assert failures == [stage] * (4 if stage == "COMPLETED" else 1)
+    assert len(stored) == len(_audits(env)) == 1
+    assert len(mock_app.polls) == 2
+
+
+@pytest.mark.parametrize("when", ["response", "storage"])
+def test_deleted_app_during_completion_discards_the_result(env, mock_app, monkeypatch, when):
+    _fake_storage(env, monkeypatch)
+    deleted = []
+    monkeypatch.setattr(env.main.objstore, "delete_keys", deleted.extend)
+    mock_app.replies = [(200, _completed_with("dummy-report.pdf"))]
+
+    def _delete():
+        env.ts.delete_exapp(env.ts.COMMON_TEAM_ID, env.app["exAppId"])
+
+    if when == "response":
+        request = env.main.exapp_async._request_status
+
+        async def _request(*args):
+            response = await request(*args)
+            _delete()
+            return response
+
+        monkeypatch.setattr(env.main.exapp_async, "_request_status", _request)
+    else:
+        put = env.main.objstore.put_and_presign
+
+        def _put(*args, **kw):
+            _delete()
+            return put(*args, **kw)
+
+        monkeypatch.setattr(env.main.objstore, "put_and_presign", _put)
+    with _client(env) as client:
+        created = _invoke(client, env).json()["createdDate"]
+        hist = _wait_closed(client, env, created)
+    assert hist["status"] == "ERROR"
+    assert not hist["artifacts"]
+    assert bool(deleted) == (when == "storage")
+
+
+@pytest.mark.parametrize("fetch_success", [False, True])
+def test_carrier_hides_source_url_on_failure(env, mock_app, monkeypatch, fetch_success):
+    monkeypatch.setattr(env.main, "ARTIFACT_DELIVERY_MODE", "auto")
+    url = "https://files.example.jp/dummy-report.pdf"
+
+    async def _fetch(file_url):
+        return (PDF if fetch_success else None), "application/pdf"
+
+    monkeypatch.setattr(env.main, "_fetch_artifact", _fetch)
+    mock_app.replies = [(200, {"status": "COMPLETED", "artifacts": [
+        {"file_url": url, "object_key": "external", "display_name": "dummy-report.pdf"}
+    ]})]
+    with _client(env) as client:
+        created = _invoke(client, env, host="tenant.example.lgwan.jp").json()["createdDate"]
+        hist = _wait_closed(client, env, created)
+    assert url not in json.dumps(hist)
+    assert "object_key" not in hist["artifacts"][0]
+    assert "ファイルを保存できませんでした" in hist["outputs"]
+
+
+def test_synchronous_invoke_does_not_require_a_tenant(env, mock_app):
+    mock_app.accept = (200, {"outputs": "同期の結果"})
+    with _client(env) as client:
+        assert _invoke(client, env, user="no-tenant").json()["outputs"] == "同期の結果"
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_tenant_switch_while_waiting_for_202(env, mock_app, monkeypatch, accepted):
+    if not accepted:
+        mock_app.accept = (202, {})
+    ts = env.ts
+    ts.upsert_tenant_membership(env.other_tenant, "user-1", role=ts.TENANT_ROLE_GUEST)
+    post = env.main.httpx.AsyncClient.post
+
+    async def _post(*args, **kw):
+        response = await post(*args, **kw)
+        ts.set_active_tenant_id("user-1", env.other_tenant)
+        return response
+
+    monkeypatch.setattr(env.main.httpx.AsyncClient, "post", _post)
+    with _client(env) as client:
+        response = _invoke(client, env)
+        assert response.status_code == (200 if accepted else 502)
+        with sqlite3.connect(ts.DB_PATH) as conn:
+            created = conn.execute("SELECT createdDate FROM exapp_histories").fetchone()[0]
+        assert _history(client, env, created) is None
+        ts.set_active_tenant_id("user-1", ts.DEFAULT_TENANT_ID)
+        assert _history(client, env, created)["tenantId"] == ts.DEFAULT_TENANT_ID
+
+
+def test_carrier_preserves_content_when_storage_fails(env, mock_app, monkeypatch):
+    monkeypatch.setattr(env.main, "ARTIFACT_DELIVERY_MODE", "auto")
+    result = _completed_with("dummy-report.pdf")
+    result["artifacts"][0]["file_url"] = "https://files.example.jp/dummy-report.pdf"
+    mock_app.replies = [(200, result)]
+    with _client(env) as client:
+        created = _invoke(client, env, host="tenant.example.lgwan.jp").json()["createdDate"]
+        hist = _wait_closed(client, env, created)
+    assert base64.b64decode(hist["artifacts"][0]["content"]) == PDF
+    assert "https://" not in json.dumps(hist)
+    assert "ファイルを保存できませんでした" not in hist["outputs"]
+
+
+def test_failed_final_update_only_removes_newly_stored_files(env, mock_app, monkeypatch):
+    _fake_storage(env, monkeypatch)
+    deleted = []
+    monkeypatch.setattr(env.main.objstore, "delete_keys", deleted.extend)
+    result = _completed_with("dummy-report.pdf")
+    result["artifacts"].append({
+        "display_name": "image.png",
+        "contents": "QQ==",
+        "file_url": "https://files.example.jp/exapp/example/image.png",
+        "object_key": "exapp/example/other.png",
+    })
+    mock_app.replies = [(200, result)]
+    attempts = []
+
+    def _broken(*args, **kw):
+        attempts.append(kw["status"])
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(env.ts, "update_exapp_history", _broken)
+    with _client(env) as client:
+        created = _invoke(client, env).json()["createdDate"]
+        _wait(lambda: not env.main._async_exapp_tasks)
+        assert _history(client, env, created)["status"] == "ACCEPTED"
+    assert attempts == ["COMPLETED", "ERROR"]
+    assert deleted == ["exapp/x/0/dummy-report.pdf"]
+    assert len(mock_app.polls) == 1
+    assert _audits(env) == []
+
+
+@pytest.mark.parametrize("as_map", [True, False])
+def test_async_file_body_is_not_saved_in_history(env, mock_app, as_map):
+    item = {"filename": "input.txt", "contents": "aGVsbG8gd29ybGQ="}
+    files = {"source_document": item} if as_map else [{"key": "source_document", **item}]
+    with _client(env) as client:
+        created = _invoke(client, env, inputs={"files": files}).json()["createdDate"]
+        hist = _history(client, env, created)
+        assert item["contents"] not in json.dumps(hist)
+        assert hist["inputs"]["files"] == [{"key": "source_document", "files": [{"filename": "input.txt", "content": ""}]}]
+        with sqlite3.connect(env.ts.DB_PATH) as conn:
+            stored = conn.execute(
+                "SELECT inputs FROM exapp_histories WHERE createdDate = ?", (created,)
+            ).fetchone()[0]
+        assert item["contents"] not in stored
+
+
+def test_team_lookup_failure_after_202_is_audited(env, mock_app, monkeypatch):
+    def _broken(*args):
+        raise sqlite3.OperationalError("database is locked")
+
+    with _client(env) as client:
+        monkeypatch.setattr(env.ts, "get_team", _broken)
+        response = _invoke(client, env)
+    assert response.status_code == 500
+    assert "database is locked" not in response.text
+    assert [a["status"] for a in _audits(env)] == [500]
+    assert not mock_app.polls
+
+
+def test_invalid_unicode_in_async_response_is_replaced(env, mock_app):
+    mock_app.accept = (202, {**ACCEPTED, "outputs": "受付\ud83d"})
+    mock_app.replies = [
+        (200, {"status": "IN_PROGRESS", "progress": "途中\ud83d"}),
+        (200, {"status": "COMPLETED", "outputs": "結果\ud83d", "artifacts": [
+            {"display_name": "dummy\ud83d.pdf", "contents": "QQ=="}
+        ]}),
+    ]
+    with _client(env) as client:
+        response = _invoke(client, env).json()
+        assert response["outputs"] == "受付?"
+        hist = _wait_closed(client, env, response["createdDate"])
+    assert hist["outputs"] == "結果?"
+    assert hist["artifacts"][0]["display_name"] == "dummy?.pdf"
+
+
+def test_rejected_202_does_not_save_file_body(env, mock_app):
+    mock_app.accept = (202, {})
+    inputs = {"files": [{"key": "source_document", "filename": "input.txt", "contents": "QQ=="}]}
+    with _client(env) as client:
+        assert _invoke(client, env, inputs=inputs).status_code == 502
+    with sqlite3.connect(env.ts.DB_PATH) as conn:
+        stored = conn.execute("SELECT inputs FROM exapp_histories").fetchone()[0]
+    assert "QQ==" not in stored
+    assert "input.txt" in stored
+
+
+def test_invalid_file_shape_during_acceptance_is_audited(env, mock_app):
+    with _client(env) as client:
+        response = _invoke(client, env, inputs={"files": [{"key": "a", "files": 5}]})
+    assert response.status_code == 500
+    assert [a["status"] for a in _audits(env)] == [500]
+    assert not mock_app.polls

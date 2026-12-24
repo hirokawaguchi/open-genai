@@ -95,6 +95,11 @@ def test_contents_becomes_content_with_a_mime_type(name, mime) -> None:
     assert out == [{"content": "QQ==", "display_name": name, "mime_type": mime}]
 
 
+def test_external_object_key_is_discarded() -> None:
+    item = {"display_name": "dummy-report.pdf", "object_key": "external"}
+    assert exapp_async.normalize_artifacts([item]) == [{"display_name": "dummy-report.pdf"}]
+
+
 def test_artifact_fields_given_by_the_app_are_kept() -> None:
     given = [
         {"content": "QQ==", "display_name": "a.pdf", "mime_type": "text/plain"},
@@ -227,23 +232,37 @@ def test_redirect_is_not_followed(monkeypatch) -> None:
     assert [r.url.host for r in seen] == ["app.example.jp"]
 
 
-@pytest.mark.parametrize(
-    ("reply", "code"),
-    [({"status": "PENDING"}, "WORKFLOW_ERROR"), (httpx.Response(503), "CONNECTION")],
-)
-def test_expired_job_is_asked_once_and_closed(monkeypatch, reply, code) -> None:
+def test_expired_job_is_closed_without_a_request(monkeypatch) -> None:
     expired = time.time() - exapp_async.JOB_TIMEOUT_SECONDS - 1
-    handler, seen = _replies(reply)
+    handler, seen = _replies({"status": "COMPLETED"})
     result, _, waits = _poll(monkeypatch, handler, accepted_at=expired)
-    assert (result.status, result.error_code) == ("ERROR", code)
-    assert (len(seen), waits) == (1, [0.0])
+    assert (result.status, result.error_code) == ("ERROR", "WORKFLOW_ERROR")
+    assert seen == []
+    assert waits == [0.0]
 
 
-def test_expired_job_still_receives_a_finished_result(monkeypatch) -> None:
-    expired = time.time() - exapp_async.JOB_TIMEOUT_SECONDS - 1
-    handler, _ = _replies({"status": "COMPLETED", "outputs": "結果"})
-    result, _, _ = _poll(monkeypatch, handler, accepted_at=expired)
-    assert result.data["outputs"] == "結果"
+def test_slow_request_is_cancelled_at_the_deadline(monkeypatch) -> None:
+    async def _slow(request):
+        await asyncio.Event().wait()
+
+    accepted = time.time() - exapp_async.JOB_TIMEOUT_SECONDS + 0.05
+    result, _, _ = _poll(monkeypatch, _slow, accepted_at=accepted)
+    assert result.status == "ERROR"
+
+
+def test_temporary_db_failure_before_request(monkeypatch) -> None:
+    handler, seen = _replies({"status": "COMPLETED"})
+    attempts = iter([False, True])
+
+    def _alive():
+        if not next(attempts):
+            raise sqlite3.OperationalError("database is locked")
+        return True
+
+    result, _, waits = _poll(monkeypatch, handler, alive=_alive)
+    assert result.status == "COMPLETED"
+    assert len(seen) == 1
+    assert waits == [5.0, 7.5]
 
 
 @pytest.mark.parametrize(
@@ -327,3 +346,39 @@ def test_closed_history_is_not_reopened(store) -> None:
         "SELECT outputs, statusUrl FROM exapp_histories WHERE teamId = 't'"
     ).fetchone() == ("済", None)
     conn.close()
+
+
+def test_unreadable_json_is_retried(monkeypatch) -> None:
+    replies = iter([
+        httpx.Response(200, content=b'{"id":' + b"1" * 5000 + b"}"),
+        httpx.Response(200, json={"status": "COMPLETED"}),
+    ])
+    result, _, waits = _poll(monkeypatch, lambda request: next(replies))
+    assert result.status == "COMPLETED"
+    assert waits == [5.0, 7.5]
+
+
+def test_cleanup_of_async_history_uses_only_stored_object_keys(store):
+    from app import objstore
+
+    store.init_db(seed_exapps=[])
+    artifacts = [
+        {"file_url": "https://files.example.jp/exapp/example/other.pdf"},
+        {"object_key": "exapp/example/own.pdf"},
+    ]
+    scope = ("t", "a")
+    owner = ("u", store.DEFAULT_TENANT_ID)
+    saved = store.create_exapp_history({
+        "teamId": "t", "exAppId": "a", "userId": "u", "tenantId": owner[1],
+        "sessionId": "s", "delivery": "open", "status": "COMPLETED",
+        "artifacts": artifacts, "createdDate": "1000",
+    })
+    assert saved["artifacts"] == artifacts
+    histories = [
+        store.get_exapp_history(*scope, "1000", *owner, for_cleanup=True),
+        store.list_exapp_histories_by_session(*scope, "s", *owner)[0],
+        store.list_exapp_histories_older_than("2000")[0],
+    ]
+    for hist in histories:
+        assert objstore.keys_from_artifacts(hist["artifacts"]) == ["exapp/example/own.pdf"]
+    assert store.get_exapp_history(*scope, "1000", *owner)["artifacts"] == artifacts

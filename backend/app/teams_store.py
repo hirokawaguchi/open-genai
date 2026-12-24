@@ -2404,7 +2404,10 @@ def update_exapp_history(
             f"UPDATE exapp_histories SET {', '.join(sets)}"
             " WHERE teamId = ? AND exAppId = ? AND createdDate = ?"
             " AND userId = ? AND tenantId = ?"
-            + (" AND status IN ('IN_PROGRESS', 'ACCEPTED')" if pending_only else ""),
+            + (
+                " AND statusUrl IS NOT NULL AND status IN ('IN_PROGRESS', 'ACCEPTED')"
+                if pending_only else ""
+            ),
             params,
         )
         if cur.rowcount == 0:
@@ -2481,6 +2484,20 @@ def fail_in_progress_exapp_histories(ex_app_id: str, message: str) -> int:
         return int(cur.rowcount)
 
 
+def has_pending_async_exapp_history(
+    team_id: str, ex_app_id: str, created: str, user_id: str, tenant_id: str
+) -> bool:
+    """問い合わせ中の本人・同一棟の履歴が残っているかを確認する。"""
+    with _lock, _connect() as conn:
+        return conn.execute(
+            "SELECT 1 FROM exapp_histories"
+            " WHERE teamId = ? AND exAppId = ? AND createdDate = ?"
+            " AND userId = ? AND tenantId = ? AND statusUrl IS NOT NULL"
+            " AND status IN ('IN_PROGRESS', 'ACCEPTED')",
+            (team_id, ex_app_id, created, user_id, _scope_tenant_id(tenant_id)),
+        ).fetchone() is not None
+
+
 def list_pending_async_exapp_histories() -> list[dict[str, Any]]:
     """問い合わせ先を持つ未完了の履歴。起動時の再開用で、API の応答には使わない。"""
     with _lock, _connect() as conn:
@@ -2518,12 +2535,24 @@ def list_exapp_histories(
     return [_row_to_history(r) for r in rows]
 
 
+def _history_for_cleanup(row: sqlite3.Row) -> dict[str, Any]:
+    """非同期の成果物は自前のキーだけを削除対象にする。旧履歴の URL 互換は維持する。"""
+    hist = _row_to_history(row)
+    if row["delivery"] is not None:
+        for artifact in hist["artifacts"] or []:
+            if isinstance(artifact, dict):
+                artifact.pop("file_url", None)
+    return hist
+
+
 def get_exapp_history(
     team_id: str,
     ex_app_id: str,
     created_date: str,
     user_id: str | None = None,
     tenant_id: str | None = None,
+    *,
+    for_cleanup: bool = False,
 ) -> dict[str, Any] | None:
     tenant_id = _scope_tenant_id(tenant_id)
     with _lock, _connect() as conn:
@@ -2540,7 +2569,9 @@ def get_exapp_history(
                 " WHERE teamId = ? AND exAppId = ? AND createdDate = ? AND tenantId = ?",
                 (team_id, ex_app_id, created_date, tenant_id),
             ).fetchone()
-    return _row_to_history(r) if r else None
+    if r is None:
+        return None
+    return _history_for_cleanup(r) if for_cleanup else _row_to_history(r)
 
 
 def list_exapp_histories_older_than(cutoff_created: str) -> list[dict[str, Any]]:
@@ -2550,7 +2581,7 @@ def list_exapp_histories_older_than(cutoff_created: str) -> list[dict[str, Any]]
             "SELECT * FROM exapp_histories WHERE createdDate < ?",
             (cutoff_created,),
         ).fetchall()
-    return [_row_to_history(r) for r in rows]
+    return [_history_for_cleanup(r) for r in rows]
 
 
 def delete_histories_older_than(cutoff_created: str) -> int:
@@ -2615,7 +2646,7 @@ def list_exapp_histories_by_session(
                 " ORDER BY createdDate ASC",
                 (team_id, ex_app_id, session_id, tenant_id),
             ).fetchall()
-    return [_row_to_history(r) for r in rows]
+    return [_history_for_cleanup(r) for r in rows]
 
 
 def delete_exapp_histories_by_session(
