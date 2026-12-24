@@ -144,6 +144,9 @@ def init_db(seed_exapps: list[dict[str, Any]] | None = None) -> None:
                 progress TEXT NOT NULL DEFAULT '',
                 artifacts TEXT,
                 sessionId TEXT,
+                statusUrl TEXT,
+                statusOrigin TEXT,
+                delivery TEXT,
                 PRIMARY KEY (teamId, exAppId, createdDate)
             );
 
@@ -179,6 +182,7 @@ def init_db(seed_exapps: list[dict[str, Any]] | None = None) -> None:
         _migrate_app_settings(conn)
         _migrate_tenant_scoped_user_data(conn)
         _migrate_exapp_display_order(conn)
+        _migrate_exapp_history_async(conn)
         # 既存行は、いま利用者に見えている並びに揃えて番号を振る。
         _fill_missing_display_orders(conn)
 
@@ -198,6 +202,14 @@ def _migrate_exapp_display_order(conn: sqlite3.Connection) -> None:
     """既存 DB に表示順を足す。未設定の行は後で番号を振る。"""
     if "displayOrder" not in _table_columns(conn, "exapps"):
         conn.execute("ALTER TABLE exapps ADD COLUMN displayOrder INTEGER")
+
+
+def _migrate_exapp_history_async(conn: sqlite3.Connection) -> None:
+    """既存 DB に、非同期の問い合わせを再開するための列を足す。"""
+    columns = _table_columns(conn, "exapp_histories")
+    for name in ("statusUrl", "statusOrigin", "delivery"):
+        if name not in columns:
+            conn.execute(f"ALTER TABLE exapp_histories ADD COLUMN {name} TEXT")
 
 
 def _migrate_org_columns(conn: sqlite3.Connection) -> None:
@@ -2314,8 +2326,8 @@ def create_exapp_history(data: dict[str, Any]) -> dict[str, Any]:
         conn.execute(
             "INSERT INTO exapp_histories (teamId, exAppId, createdDate, teamName,"
             " exAppName, userId, tenantId, inputs, outputs, status, progress,"
-            " artifacts, sessionId)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " artifacts, sessionId, statusUrl, statusOrigin, delivery)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 team_id,
                 ex_app_id,
@@ -2332,6 +2344,9 @@ def create_exapp_history(data: dict[str, Any]) -> dict[str, Any]:
                 if data.get("artifacts")
                 else None,
                 data.get("sessionId"),
+                data.get("statusUrl"),
+                data.get("statusOrigin"),
+                data.get("delivery"),
             ),
         )
         r = conn.execute(
@@ -2353,8 +2368,12 @@ def update_exapp_history(
     progress: str | None = None,
     artifacts: Any = None,
     update_artifacts: bool = False,
+    pending_only: bool = False,
 ) -> dict[str, Any] | None:
-    """実行履歴の状態と出力を更新する。本人・同一棟の1件だけを対象にする。"""
+    """実行履歴の状態と出力を更新する。本人・同一棟の1件だけを対象にする。
+
+    pending_only を付けると、確定済みの履歴は書き換えない。
+    """
     tenant_id = _scope_tenant_id(tenant_id)
     sets: list[str] = []
     params: list[Any] = []
@@ -2364,6 +2383,9 @@ def update_exapp_history(
     if status is not None:
         sets.append("status = ?")
         params.append(status)
+        if status in ("COMPLETED", "ERROR"):
+            # 確定したら問い合わせ先は残さない
+            sets.append("statusUrl = NULL")
     if progress is not None:
         sets.append("progress = ?")
         params.append(progress)
@@ -2381,7 +2403,8 @@ def update_exapp_history(
         cur = conn.execute(
             f"UPDATE exapp_histories SET {', '.join(sets)}"
             " WHERE teamId = ? AND exAppId = ? AND createdDate = ?"
-            " AND userId = ? AND tenantId = ?",
+            " AND userId = ? AND tenantId = ?"
+            + (" AND status IN ('IN_PROGRESS', 'ACCEPTED')" if pending_only else ""),
             params,
         )
         if cur.rowcount == 0:
@@ -2456,6 +2479,25 @@ def fail_in_progress_exapp_histories(ex_app_id: str, message: str) -> int:
             (message, ex_app_id),
         )
         return int(cur.rowcount)
+
+
+def list_pending_async_exapp_histories() -> list[dict[str, Any]]:
+    """問い合わせ先を持つ未完了の履歴。起動時の再開用で、API の応答には使わない。"""
+    with _lock, _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM exapp_histories"
+            " WHERE statusUrl IS NOT NULL AND status IN ('IN_PROGRESS', 'ACCEPTED')"
+            " ORDER BY createdDate ASC",
+        ).fetchall()
+    return [
+        {
+            **_row_to_history(r),
+            "statusUrl": r["statusUrl"],
+            "statusOrigin": r["statusOrigin"],
+            "delivery": r["delivery"],
+        }
+        for r in rows
+    ]
 
 
 def list_exapp_histories(

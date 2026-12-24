@@ -47,5 +47,19 @@ def resolve_delivery(mode: str, request: Any) -> Delivery:
     return "carrier" if is_lgwan_fqdn(host) else "open"
 
 
+def resolve_saved_delivery(mode: str, saved: str | None) -> Delivery:
+    """受付時に保存した判定から、リクエスト無しで配信方式を決める。
+
+    受付時か現在の設定のどちらかが carrier なら carrier。auto で保存値が
+    分からないときも、直接 URL を出さないよう carrier に寄せる。
+    """
+    policy = normalize_mode(mode)
+    if policy == "carrier" or saved == "carrier":
+        return "carrier"
+    if policy == "auto" and saved != "open":
+        return "carrier"
+    return "open"
+
+
 def use_carrier(mode: str, request: Any) -> bool:
     return resolve_delivery(mode, request) == "carrier"

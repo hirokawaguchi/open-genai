@@ -50,6 +50,7 @@ from . import (
     auth,
     browser_relay,
     diagram_supplement,
+    exapp_async,
     image_supplement,
     filesig,
     image_gen,
@@ -407,6 +408,7 @@ WHISPER_ACCEPTED_MESSAGE = (
 )
 WHISPER_INTERRUPTED_MESSAGE = "処理が中断されました。再度実行してください。"
 _whisper_tasks: set[asyncio.Task[None]] = set()
+_async_exapp_tasks: set[asyncio.Task[None]] = set()
 # アップロード欄の表示は audio/* / video/* で代表的な案内に縮約する。
 # 拡張子は使い方の表にある形式を落とさないためのフォールバック。
 _WHISPER_ACCEPT = (
@@ -1998,10 +2000,13 @@ async def _fetch_artifact(file_url: str) -> tuple[bytes | None, str]:
 
 
 async def _rehost_artifacts(
-    request: Request,
+    request: Request | None,
     user_id: str,
     outputs: Any,
     artifacts: Any,
+    *,
+    delivery: str | None = None,
+    audit_user: dict[str, Any] | None = None,
 ) -> tuple[Any, Any]:
     """AI アプリの成果物ファイルを自前オブジェクトストレージへ再ホストする。
 
@@ -2011,6 +2016,8 @@ async def _rehost_artifacts(
       アップロードして**自前の署名付き URL**へ差し替え、`outputs` に DL リンクを付す。
     - オブジェクトストレージ未設定時は、取得元 URL をそのままリンクとして提示（フォールバック）。
       content のみの非画像でストレージ未設定のときは content を残す（フロントは非対応のため非推奨）。
+    - リクエストの無いバックグラウンド処理では、配信方式と監査ログの利用者を
+      `delivery` と `audit_user` で渡す。
     """
     if not artifacts or not isinstance(artifacts, list):
         return outputs, artifacts
@@ -2082,9 +2089,9 @@ async def _rehost_artifacts(
         safe_url = final_url if _is_http_url(final_url) else ""
         # carrier では自前ストレージに保存できた成果物の署名 URL を UI から隠し、
         # object_key 経由で別途「リンクファイル」を発行させる（LGWAN 端末は本体へ直接届かない）。
-        carrier = artifact_delivery.use_carrier(
-            ARTIFACT_DELIVERY_MODE, request
-        ) and bool(object_key)
+        carrier = (
+            delivery or artifact_delivery.resolve_delivery(ARTIFACT_DELIVERY_MODE, request)
+        ) == "carrier" and bool(object_key)
         art_out = {
             **a,
             "file_url": "" if carrier else safe_url,
@@ -2108,6 +2115,7 @@ async def _rehost_artifacts(
                 output_text=(
                     f"{name} -> {'objstore' if presigned else 'source-url'}"
                 ),
+                **(audit_user or {}),
             )
         except Exception:  # noqa: BLE001
             pass
@@ -5691,6 +5699,242 @@ async def _close_ws(websocket: WebSocket, code: int) -> None:
         return
 
 
+def _spawn_async_exapp_task(coro: Any) -> None:
+    """バックグラウンドの問い合わせを、応答後も回収されないように保持する。"""
+    task = asyncio.create_task(coro)
+    _async_exapp_tasks.add(task)
+    task.add_done_callback(_async_exapp_tasks.discard)
+
+
+def _record_async_invoke(
+    job: dict[str, Any],
+    audit_user: dict[str, Any],
+    *,
+    status: int,
+    outputs: str,
+) -> None:
+    """非同期の実行の監査ログ。確定したときに 1 件だけ残す。"""
+    inputs = job.get("inputs")
+    try:
+        audit.record(
+            None,
+            action="exapp.invoke",
+            teamId=job["teamId"],
+            exAppId=job["exAppId"],
+            session_id=job.get("sessionId") or None,
+            status=status,
+            input_text=(
+                json.dumps(_redact_for_audit(inputs), ensure_ascii=False)
+                if inputs
+                else ""
+            ),
+            output_text=outputs,
+            **audit_user,
+        )
+    except Exception as e:  # noqa: BLE001
+        print(f"[exapps-async] 監査ログの記録に失敗: {e}")
+
+
+async def _finish_async_invoke(
+    job: dict[str, Any], audit_user: dict[str, Any]
+) -> None:
+    """AI アプリの完了まで問い合わせ、同じ履歴行を完了またはエラーへ更新する。
+
+    job は履歴の行に statusUrl / statusOrigin / delivery を足したもの。
+    """
+    team_id = job["teamId"]
+    ex_app_id = job["exAppId"]
+    created = job["createdDate"]
+    user_id = job["userId"]
+    tenant_id = job["tenantId"]
+
+    def _update(**fields: Any) -> bool:
+        return (
+            teams_store.update_exapp_history(
+                team_id,
+                ex_app_id,
+                created,
+                user_id=user_id,
+                tenant_id=tenant_id,
+                pending_only=True,
+                **fields,
+            )
+            is not None
+        )
+
+    outputs = ""
+    artifacts: Any = None
+    try:
+        result = await exapp_async.poll_until_done(
+            status_url=job["statusUrl"],
+            origin=job["statusOrigin"] or "",
+            user_id=user_id,
+            accepted_at=int(created) / 1000,
+            load_app=lambda: teams_store.get_exapp(team_id, ex_app_id),
+            is_alive=lambda: teams_store.get_exapp_history(
+                team_id, ex_app_id, created, user_id, tenant_id
+            )
+            is not None,
+            report=lambda status, progress: _update(status=status, progress=progress),
+        )
+        if result.status == "DELETED":
+            print(f"[exapps-async] 履歴が削除されたため終了します createdDate={created}")
+            return
+        job_status = result.status
+        if job_status == "COMPLETED":
+            status_code = 200
+            raw_outputs = result.data.get("outputs")
+            if raw_outputs is None:  # ファイルだけの結果
+                raw_outputs = ""
+            outputs = (
+                think_text.strip_think_tags(raw_outputs)
+                if isinstance(raw_outputs, str)
+                else json.dumps(raw_outputs, ensure_ascii=False)
+            )
+            artifacts = exapp_async.normalize_artifacts(result.data.get("artifacts"))
+            try:
+                outputs, artifacts = await _rehost_artifacts(
+                    None,
+                    user_id,
+                    outputs,
+                    artifacts,
+                    delivery=artifact_delivery.resolve_saved_delivery(
+                        ARTIFACT_DELIVERY_MODE, job["delivery"]
+                    ),
+                    audit_user=audit_user,
+                )
+            except Exception as e:  # noqa: BLE001 - 失敗時は元の結果を残す
+                print(f"[exapps-async] 成果物の再ホストに失敗: {e}")
+        else:
+            # 外部の詳細は画面に出さない。詳細はサーバーのログに残してある。
+            status_code, outputs, _error_code = _normalize_exapp_error(
+                result.error_code
+            )
+    except Exception as e:  # noqa: BLE001
+        print(f"[exapps-async] 完了処理に失敗: {e!r}")
+        status_code, outputs, _error_code = _normalize_exapp_error("WORKFLOW_ERROR")
+        artifacts = None
+        job_status = "ERROR"
+
+    try:
+        saved = _update(
+            outputs=outputs,
+            status=job_status,
+            progress="",
+            artifacts=artifacts,
+            update_artifacts=True,
+        )
+    except Exception as e:  # noqa: BLE001
+        # 未確定のまま残し、次の起動時に問い合わせ直す
+        print(f"[exapps-async] 履歴の更新に失敗: {e}")
+        return
+    if not saved:
+        # 確定の直前に履歴が削除された。再ホストした成果物も残さない。
+        _delete_exapp_history_artifacts([{"artifacts": artifacts}])
+        return
+    _record_async_invoke(job, audit_user, status=status_code, outputs=outputs)
+    print(f"[exapps-async] 処理終了 status={job_status} createdDate={created}")
+
+
+def _accept_async_invoke(
+    *,
+    request: Request,
+    data: Any,
+    user_id: str,
+    claims: dict[str, Any],
+    team_id: str,
+    ex_app_id: str,
+    app_def: dict[str, Any],
+    inputs: Any,
+    session_id: str,
+    started: str,
+) -> JSONResponse | None:
+    """202 を返した AI アプリの処理を履歴へ受け付け、問い合わせを始める。
+
+    status_url が使えないときは None を返し、呼び出し側でエラーにする。
+    """
+    if not isinstance(data, dict):
+        return None
+    status_url = data.get("status_url")
+    try:
+        exapp_async.resolve_status_url(status_url, app_def["endpoint"])
+        origin = exapp_async.endpoint_origin(app_def["endpoint"])
+    except exapp_async.StatusUrlError as e:
+        print(f"[exapps-async] 受付の応答を拒否: {e}")
+        return None
+
+    message = exapp_async.accepted_message(data)
+    audit_user = {
+        "user_id": user_id,
+        "user_email": claims.get("email") or "",
+        "user_name": claims.get("name") or "",
+        "groups": list(claims.get("groups") or []),
+    }
+    team = teams_store.get_team(team_id)
+    job: dict[str, Any] = {
+        "teamId": team_id,
+        "teamName": team["teamName"] if team else "",
+        "exAppId": ex_app_id,
+        "exAppName": app_def.get("exAppName", ""),
+        "userId": user_id,
+        "inputs": history_inputs(inputs),
+        "outputs": "",
+        "status": "ACCEPTED",
+        "progress": message,
+        "sessionId": session_id or None,
+        "statusUrl": status_url,
+        "statusOrigin": origin,
+        # 完了時にはリクエストが無いので、配信方式は受付時の Host で決めておく
+        "delivery": artifact_delivery.resolve_delivery(ARTIFACT_DELIVERY_MODE, request),
+    }
+    try:
+        active = _active_tenant_id(user_id, claims)
+        if _has_no_tenant(active):
+            raise ValueError("棟が指定されていません")
+        job["tenantId"] = active
+        job["createdDate"] = teams_store.create_exapp_history(job)["createdDate"]
+    except Exception as e:  # noqa: BLE001 - 履歴が無いと結果を渡せない
+        print(f"[exapps-async] 履歴の受付に失敗: {e}")
+        error = "処理の受付に失敗しました。時間をおいて再度お試しください。"
+        _record_async_invoke(job, audit_user, status=500, outputs=error)
+        return JSONResponse(status_code=500, content={"error": error})
+
+    _spawn_async_exapp_task(_finish_async_invoke(job, audit_user))
+    print(f"[exapps-async] 処理を受け付けました createdDate={job['createdDate']}")
+    return JSONResponse(
+        content={
+            "outputs": message,
+            "status": "ACCEPTED",
+            "createdDate": job["createdDate"],
+            "timestamps": {
+                "processingStartedAt": started,
+                "processingEndedAt": started,
+            },
+        }
+    )
+
+
+@app.on_event("startup")
+async def _resume_async_exapps() -> None:
+    """再起動で途切れた問い合わせを再開する。処理は AI アプリ側で続いている。"""
+    try:
+        jobs = teams_store.list_pending_async_exapp_histories()
+    except Exception as e:  # noqa: BLE001
+        print(f"[startup] 未完了の AI アプリの確認に失敗: {e}")
+        return
+    for job in jobs:
+        # メール・氏名・グループは履歴に残していないので、監査ログは ID だけになる
+        audit_user = {
+            "user_id": job["userId"],
+            "user_email": "",
+            "user_name": "",
+            "groups": [],
+        }
+        _spawn_async_exapp_task(_finish_async_invoke(job, audit_user))
+    if jobs:
+        print(f"[startup] AI アプリへの問い合わせを再開しました: {len(jobs)}")
+
+
 @app.post("/exapps/invoke")
 async def invoke_exapp(request: Request) -> JSONResponse:
     """実行要求を、登録された AI アプリの endpoint へプロキシする。"""
@@ -5848,6 +6092,26 @@ async def invoke_exapp(request: Request) -> JSONResponse:
             },
         )
     ended = _now_iso()
+
+    if res.status_code == 202:
+        try:
+            accepted_body = res.json()
+        except Exception:  # noqa: BLE001
+            accepted_body = None
+        accepted = _accept_async_invoke(
+            request=request,
+            data=accepted_body,
+            user_id=user_id,
+            claims=claims,
+            team_id=team_id,
+            ex_app_id=ex_app_id,
+            app_def=app_def,
+            inputs=inputs,
+            session_id=session_id,
+            started=started,
+        )
+        if accepted is not None:
+            return accepted
 
     if res.status_code != 200:
         raw_body = ""
