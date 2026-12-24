@@ -15,9 +15,6 @@ async def reply(
     read_tool,
     available,
     web_context: str = "",
-    mcp_tools: list[dict[str, Any]] | None = None,
-    mcp_notes: str = "",
-    mcp_tool=None,
 ) -> dict[str, Any]:
     """エージェント宛の発言に対する本文と、未保存の提案。各アプリへは書かない。"""
     try:
@@ -26,9 +23,6 @@ async def reply(
             read_tool=read_tool,
             available=available,
             web_context=web_context,
-            mcp_tools=mcp_tools,
-            mcp_notes=mcp_notes,
-            mcp_tool=mcp_tool,
         )
     except Exception as exc:  # noqa: BLE001 - 部屋の発言は残し、失敗だけ返す
         return {"text": f"エージェントが答えられませんでした。{exc}", "proposal": None}

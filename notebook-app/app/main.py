@@ -743,41 +743,6 @@ def list_mcps(request: Request) -> JSONResponse:
     return JSONResponse(content={"mcps": store.list_mcps(uid)})
 
 
-@app.get("/agent-tools")
-def agent_tools(request: Request) -> JSONResponse:
-    """トークが使う、この利用者の接続中 MCP。ノートの資料用の道具は含まない。"""
-    err, uid = _auth(request)
-    if err:
-        return err
-    return JSONResponse(content=tools.agent_tool_view(store.list_mcps(uid)))
-
-
-@app.post("/agent-tools/call")
-async def call_agent_tool(request: Request) -> JSONResponse:
-    err, uid = _auth(request)
-    if err:
-        return err
-    try:
-        body = await request.json()
-    except Exception:  # noqa: BLE001
-        body = {}
-    if not isinstance(body, dict):
-        body = {}
-    args = body.get("arguments") if isinstance(body.get("arguments"), dict) else {}
-    try:
-        text = await tools.call_connected_tool(
-            uid,
-            str(body.get("name") or ""),
-            args,
-            scope=str(request.headers.get("x-scope") or ""),
-        )
-    except PermissionError as exc:
-        return JSONResponse(status_code=403, content={"error": str(exc)})
-    except Exception as exc:  # noqa: BLE001
-        return JSONResponse(status_code=502, content={"error": f"MCP の呼び出しに失敗しました: {exc}"})
-    return JSONResponse(content={"text": str(text or "")[:8000]})
-
-
 @app.post("/mcps")
 async def create_mcp(request: Request) -> JSONResponse:
     err, uid = _auth(request)

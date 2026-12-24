@@ -211,7 +211,7 @@ def _is_agent_request(item: dict[str, Any]) -> bool:
 
 
 def build_llm_messages(
-    room_messages: list[dict[str, Any]], *, web_context: str = "", mcp_notes: str = ""
+    room_messages: list[dict[str, Any]], *, web_context: str = ""
 ) -> list[dict[str, Any]]:
     """直近の発言を、伏せ字したあとでモデルへ渡す。最後のエージェント宛を依頼にする。"""
     recent = [item for item in room_messages[-40:] if isinstance(item, dict)]
@@ -225,12 +225,6 @@ def build_llm_messages(
     transcript = "\n".join(line for item in context if (line := _line(item))) or "（これまでの発言はありません）"
     task = instruction or "部屋の状況を短く伝えてください。"
     system = _SYSTEM
-    if mcp_notes.strip():
-        system += (
-            "依頼した人がノートブックで On にしている MCP は、関係するときだけ呼んでください。"
-            "その結果に無い事実は足しません。\n"
-            + mcp_notes.strip()
-        )
     extra = ""
     if web_context:
         system += (
@@ -387,9 +381,7 @@ def _dates(raw: Any) -> list[str]:
     return found[:20]
 
 
-def extract_tool(
-    message: dict[str, Any], *, extra_names: set[str] | None = None
-) -> tuple[str, dict[str, Any], dict[str, Any]] | None:
+def extract_tool(message: dict[str, Any]) -> tuple[str, dict[str, Any], dict[str, Any]] | None:
     calls = message.get("tool_calls") or []
     if calls and isinstance(calls[0], dict):
         call = calls[0]
@@ -420,7 +412,7 @@ def extract_tool(
             continue
         name = str(parsed.get("tool") or parsed.get("name") or "")
         args = parsed.get("arguments") if isinstance(parsed.get("arguments"), dict) else parsed
-        if name in WRITE_TOOLS or name in READ_TOOLS or name in (extra_names or set()):
+        if name in WRITE_TOOLS or name in READ_TOOLS:
             return name, args if isinstance(args, dict) else {}, {"id": "fallback", "type": "function"}
     return None
 
@@ -432,20 +424,10 @@ async def run_turn(
     available: Callable[[str], Awaitable[bool]],
     complete: Callable[[list[dict[str, Any]]], Awaitable[dict[str, Any]]] | None = None,
     web_context: str = "",
-    mcp_tools: list[dict[str, Any]] | None = None,
-    mcp_notes: str = "",
-    mcp_tool: Callable[[str, dict[str, Any]], Awaitable[str]] | None = None,
 ) -> dict[str, Any]:
     """読む道具は続け、書く提案を一つ出したら止める。往復は 6 回まで。"""
-    messages = build_llm_messages(room_messages, web_context=web_context, mcp_notes=mcp_notes)
-    extra = [item for item in (mcp_tools or []) if isinstance(item, dict)]
-    names = {
-        str((item.get("function") or {}).get("name") or "")
-        for item in extra
-        if isinstance(item.get("function"), dict)
-    }
-    names.discard("")
-    tools = [*TOOLS, *extra]
+    messages = build_llm_messages(room_messages, web_context=web_context)
+    tools = list(TOOLS)
 
     async def _complete(sent: list[dict[str, Any]]) -> dict[str, Any]:
         if complete is not None:
@@ -455,7 +437,7 @@ async def run_turn(
     text = ""
     for _round in range(_MAX_ROUNDS):
         message = await _complete(messages)
-        extracted = extract_tool(message, extra_names=names)
+        extracted = extract_tool(message)
         content = str(message.get("content") or "").strip()
         if extracted is None:
             text = content or "返事を作れませんでした。"
@@ -469,8 +451,6 @@ async def run_turn(
             return decision
         if name in READ_TOOLS:
             result = await read_tool(name, args)
-        elif name in names and mcp_tool is not None:
-            result = await mcp_tool(name, args)
         else:
             text = "その操作はできません。"
             break

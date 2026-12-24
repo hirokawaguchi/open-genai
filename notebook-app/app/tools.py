@@ -100,67 +100,6 @@ def openai_tools(
     return out
 
 
-def agent_tool_view(mcps: list[dict[str, Any]]) -> dict[str, Any]:
-    """接続中の MCP を、トークのエージェントが呼べる道具にする。
-
-    Web検索（Firecrawl）はここへ入れない。トークのスイッチが外へ出すかどうかを決める。
-    ノートの資料を読む道具や、下書きを書く道具は入れない。
-    """
-    names: list[str] = []
-    extras: list[dict[str, Any]] = []
-    notes: list[str] = []
-    firecrawl = False
-    blocked = set(CORE_TOOL_NAMES) | set(FLOW_TOOLS)
-    for mcp in mcps:
-        if not isinstance(mcp, dict) or not mcp.get("connected"):
-            continue
-        if str(mcp.get("catalog_id") or "") == "firecrawl":
-            firecrawl = True
-            continue
-        title = str(mcp.get("name") or "MCP").strip() or "MCP"
-        prompt = str(mcp.get("prompt") or "").strip()
-        if prompt:
-            notes.append(f"{title}: {prompt}")
-        if mcp.get("builtin"):
-            for name in mcp.get("tools") or []:
-                text = str(name or "").strip()
-                if text and text not in names and text not in blocked:
-                    names.append(text)
-            continue
-        for spec in mcp.get("tool_specs") or []:
-            if isinstance(spec, dict) and str(spec.get("name") or "").strip() not in blocked:
-                extras.append(spec)
-    return {
-        "tools": openai_tools(names, extras),
-        "notes": "\n".join(notes),
-        "firecrawl": firecrawl,
-    }
-
-
-async def call_connected_tool(
-    user_id: str, name: str, args: dict[str, Any], *, scope: str
-) -> str:
-    """On の MCP に含まれる道具だけを実行する。"""
-    blocked = set(CORE_TOOL_NAMES) | set(FLOW_TOOLS)
-    tool_name = (name or "").strip()
-    if not tool_name or tool_name in blocked:
-        raise PermissionError("この道具は使えません")
-    mcps = [item for item in store.list_mcps(user_id) if item.get("connected")]
-    owner = next((item for item in mcps if tool_name in (item.get("tools") or [])), None)
-    if owner is None:
-        raise PermissionError("この道具は接続されていません")
-    if owner.get("builtin"):
-        return await dispatch(
-            tool_name,
-            args,
-            ToolContext(session_id="", user_id=user_id, scope=scope, remote_mcps=mcps),
-        )
-    url = str(owner.get("url") or "").strip()
-    if not url:
-        raise PermissionError("MCP の URL がありません")
-    return await mcp_knowledge.call_tool_at(url, tool_name, args)
-
-
 def allowed_from_mcps(
     skill: dict[str, Any] | None,
     enabled_mcps: list[dict[str, Any]],
