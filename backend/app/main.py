@@ -14558,32 +14558,6 @@ async def _talk_web_context(
     return passages, talk_agent.format_web_context(passages), ""
 
 
-async def _talk_mcp_view(request: Request) -> dict[str, Any]:
-    """依頼した人の、ノートブックで On の MCP。読めないときは空。"""
-    empty: dict[str, Any] = {"tools": [], "notes": "", "firecrawl": False, "ok": False}
-    err, service_headers = _procuretech_hearing_headers(request)
-    if err:
-        return empty
-    base = talk_agent.service_base(NOTEBOOK_APP_URL)
-    if not base or not await _talk_up(base):
-        return empty
-    try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            res = await client.get(base + "/agent-tools", headers=service_headers)
-    except httpx.HTTPError:
-        return empty
-    if res.status_code != 200:
-        return empty
-    try:
-        data = res.json()
-    except ValueError:
-        return empty
-    if not isinstance(data, dict):
-        return empty
-    data["ok"] = True
-    return data
-
-
 async def _talk_agent_reply(
     request: Request, headers: dict[str, str], room_id: str, *, web_search: bool = False
 ) -> dict[str, Any] | None:
@@ -14728,44 +14702,8 @@ async def _talk_agent_reply_body(
     passages: list[dict[str, str]] = []
     web_context = ""
     search_failure = ""
-    mcp_view = await _talk_mcp_view(request)
-    mcp_tools = mcp_view.get("tools") if isinstance(mcp_view.get("tools"), list) else []
-    mcp_notes = str(mcp_view.get("notes") or "")
     if web_search and websearch.enabled():
-        if mcp_view.get("ok") and mcp_view.get("firecrawl"):
-            passages, web_context, search_failure = await _talk_web_context(request, room_messages)
-        elif not mcp_view.get("ok"):
-            web_context = (
-                "Web検索は、ノートブックの MCP 設定を読めなかったため行っていません。"
-                "検索したと書かず、その旨を伝えてください。"
-            )
-        else:
-            web_context = (
-                "Web検索はノートブックの MCP でオフです。"
-                "検索したと書かず、オフであることを伝えてください。"
-            )
-
-    async def call_mcp(name: str, args: dict[str, Any]) -> str:
-        err, service_headers = _procuretech_hearing_headers(request)
-        if err:
-            return "MCP を呼べませんでした。"
-        base = talk_agent.service_base(NOTEBOOK_APP_URL)
-        try:
-            async with httpx.AsyncClient(timeout=50.0) as client:
-                res = await client.post(
-                    base + "/agent-tools/call",
-                    headers=service_headers,
-                    json={"name": name, "arguments": args},
-                )
-        except httpx.HTTPError:
-            return "MCP の呼び出しに失敗しました。"
-        if res.status_code >= 400:
-            return "MCP の呼び出しに失敗しました。"
-        try:
-            body = res.json()
-        except ValueError:
-            return "MCP の応答を読めませんでした。"
-        return str(body.get("text") or "") if isinstance(body, dict) else ""
+        passages, web_context, search_failure = await _talk_web_context(request, room_messages)
 
     if search_failure:
         result = {"text": search_failure, "proposal": None}
@@ -14775,9 +14713,6 @@ async def _talk_agent_reply_body(
             read_tool=read_tool,
             available=available,
             web_context=web_context,
-            mcp_tools=mcp_tools,
-            mcp_notes=mcp_notes,
-            mcp_tool=call_mcp,
         )
     reply_text = talk_agent.with_sources(str(result.get("text") or ""), passages) or "返事を作れませんでした。"
     try:

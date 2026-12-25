@@ -223,30 +223,21 @@ def test_web_search_context_is_given_to_the_agent() -> None:
     assert already.count("https://example.jp/news") == 1
 
 
-def test_agent_calls_a_connected_mcp_tool() -> None:
+def test_agent_does_not_call_notebook_mcp_tools() -> None:
     async def complete(messages):
-        if not any(item.get("role") == "tool" for item in messages):
-            return {
-                "content": "",
-                "tool_calls": [
-                    {
-                        "id": "c1",
-                        "type": "function",
-                        "function": {"name": "search_law", "arguments": "{\"query\":\"条例\"}"},
-                    }
-                ],
-            }
-        return {"content": "条例の要点です。"}
-
-    seen: dict[str, object] = {}
-
-    async def mcp_tool(name, args):
-        seen["name"] = name
-        seen["query"] = args.get("query")
-        return "第1条"
+        return {
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {"name": "search_law", "arguments": "{\"query\":\"条例\"}"},
+                }
+            ],
+        }
 
     async def read_tool(name, args):
-        return ""
+        raise AssertionError(name)
 
     async def available(kind):
         return True
@@ -263,23 +254,20 @@ def test_agent_calls_a_connected_mcp_tool() -> None:
             read_tool=read_tool,
             available=available,
             complete=complete,
-            mcp_tools=[
-                {
-                    "type": "function",
-                    "function": {
-                        "name": "search_law",
-                        "description": "法令を探す",
-                        "parameters": {"type": "object"},
-                    },
-                }
-            ],
-            mcp_notes="法令検索: 法令を調べるとき",
-            mcp_tool=mcp_tool,
         )
     )
-    assert seen == {"name": "search_law", "query": "条例"}
-    assert result["text"] == "条例の要点です。"
+    assert result["text"] == "その操作はできません。"
     assert result["proposal"] is None
+    prompt = talk_agent.build_llm_messages(
+        [
+            {
+                "authorName": "作成者",
+                "body": "@エージェント 条例を調べて",
+                "mentions": ["agent"],
+            }
+        ]
+    )
+    assert "ノートブックで On" not in prompt[0]["content"]
 
 
 def test_human_message_does_not_request_the_agent() -> None:

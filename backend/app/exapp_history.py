@@ -44,11 +44,15 @@ def async_history_inputs(inputs: Any) -> Any:
         return inputs
     grouped = []
     for entry in files:
-        if isinstance(entry, dict) and "files" not in entry:
+        if not isinstance(entry, dict):
+            grouped.append(entry)
+            continue
+        if "files" not in entry:
             grouped.append({
                 "key": entry.get("key", ""),
                 "files": [{"filename": entry.get("filename", "file")}],
             })
-        else:
-            grouped.append(entry)
+            continue
+        # ファイルの一覧と単独ファイルの本文が併記されても本文は保存しない。
+        grouped.append({k: v for k, v in entry.items() if k not in ("content", "contents")})
     return history_inputs({**inputs, "files": grouped})

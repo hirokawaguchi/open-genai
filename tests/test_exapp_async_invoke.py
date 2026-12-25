@@ -699,10 +699,15 @@ def test_failed_final_update_only_removes_newly_stored_files(env, mock_app, monk
     assert _audits(env) == []
 
 
-@pytest.mark.parametrize("as_map", [True, False])
-def test_async_file_body_is_not_saved_in_history(env, mock_app, as_map):
+@pytest.mark.parametrize("shape", ["map", "list", "mixed"])
+def test_async_file_body_is_not_saved_in_history(env, mock_app, shape):
     item = {"filename": "input.txt", "contents": "aGVsbG8gd29ybGQ="}
-    files = {"source_document": item} if as_map else [{"key": "source_document", **item}]
+    if shape == "map":
+        files = {"source_document": item}
+    elif shape == "list":
+        files = [{"key": "source_document", **item}]
+    else:
+        files = [{"key": "source_document", "files": [item], "contents": item["contents"]}]
     with _client(env) as client:
         created = _invoke(client, env, inputs={"files": files}).json()["createdDate"]
         hist = _history(client, env, created)
